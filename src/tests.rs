@@ -1,42 +1,43 @@
 //! Comprehensive offline unit test suite for `fots-spawner`.
 
 use crate::catalog::{
-    build_catalog_entries, classify_item, merge_catalog_entries, CatalogCache, CatalogEntry,
-    CatalogSource, CategorySignals, ItemCategory, RawCatalogItem, CATALOG_SCHEMA_VERSION,
+    CATALOG_SCHEMA_VERSION, CatalogCache, CatalogEntry, CatalogSource, CategorySignals,
+    ItemCategory, RawCatalogItem, build_catalog_entries, classify_item, merge_catalog_entries,
 };
 use crate::icons::{
+    CachedIcon, IconCache, MAX_ICON_ASPECT, MAX_RESOLVES_PER_FRAME, MIN_ICON_ASPECT,
     fit_icon_dimensions, is_placeholder_icon_name, unity_outer_uv_to_dx11_uv,
-    unity_rect_to_dx11_uv, CachedIcon, IconCache, MAX_ICON_ASPECT, MAX_RESOLVES_PER_FRAME,
-    MIN_ICON_ASPECT,
+    unity_rect_to_dx11_uv,
 };
 use crate::plugin::fots_plugin_info;
 use crate::rvas::{
-    normalize_prefab_id, TemplateSource, UnityRect, UnityVec4, RVA_ACTOR_GET_CATEGORY_SPRITE,
-    RVA_CHARACTER_GET_ITEMS_ON_OPERATOR, RVA_COMPONENT_GET_GAME_OBJECT,
-    RVA_GAME_MANAGER_INSTANTIATE_ITEM, RVA_GAME_MANAGER_INSTANTIATE_ITEM_GO,
-    RVA_GAME_MANAGER_INSTANTIATE_PREFAB, RVA_GAME_OBJECT_GET_SCENE, RVA_GAME_OBJECT_SET_ACTIVE,
-    RVA_ITEM_COPY, RVA_ITEM_DROP_AT, RVA_ITEM_FITS_INSIDE, RVA_ITEM_GET_CONTENTS,
-    RVA_ITEM_GET_SPRITE, RVA_ITEM_IS_CHARACTER, RVA_ITEM_IS_CONTAINER, RVA_ITEM_SET_OWNER,
-    RVA_OPERABLE_GET_SHORT_NAME, RVA_OPERABLE_GET_SPRITE, RVA_PERSISTENT_GET_PREFAB_NAME,
+    RVA_ACTOR_GET_CATEGORY_SPRITE, RVA_CHARACTER_GET_ITEMS_ON_OPERATOR,
+    RVA_COMPONENT_GET_GAME_OBJECT, RVA_GAME_MANAGER_INSTANTIATE_ITEM,
+    RVA_GAME_MANAGER_INSTANTIATE_ITEM_GO, RVA_GAME_MANAGER_INSTANTIATE_PREFAB,
+    RVA_GAME_OBJECT_GET_SCENE, RVA_GAME_OBJECT_SET_ACTIVE, RVA_ITEM_COPY, RVA_ITEM_DROP_AT,
+    RVA_ITEM_FITS_INSIDE, RVA_ITEM_GET_CONTENTS, RVA_ITEM_GET_SPRITE, RVA_ITEM_IS_CHARACTER,
+    RVA_ITEM_IS_CONTAINER, RVA_ITEM_SET_OWNER, RVA_OPERABLE_GET_SHORT_NAME,
+    RVA_OPERABLE_GET_SPRITE, RVA_PERSISTENT_GET_PREFAB_NAME,
     RVA_RESOURCES_FIND_OBJECTS_OF_TYPE_ALL, RVA_RIGIDBODY_SET_ANGULAR_VELOCITY,
     RVA_RIGIDBODY_SET_COLLISION_DETECTION_MODE, RVA_RIGIDBODY_SET_IS_KINEMATIC,
     RVA_RIGIDBODY_SET_USE_GRAVITY, RVA_RIGIDBODY_SET_VELOCITY, RVA_SPRITE_GET_OUTER_UVS,
     RVA_SPRITE_GET_RECT, RVA_SPRITE_GET_TEXTURE, RVA_SPRITE_GET_TEXTURE_RECT,
     RVA_SPRITE_GET_TEXTURE_RECT_INTERNAL, RVA_TEXTURE_GET_HEIGHT, RVA_TEXTURE_GET_WIDTH,
+    TemplateSource, UnityRect, UnityVec4, normalize_prefab_id,
 };
 use crate::search::query_catalog;
 use crate::spawn::{
-    compute_spawn_position, format_spawn_status, should_attempt_inventory_placement,
-    SpawnPlacementOutcome, RIGIDBODY_COLLISION_CONTINUOUS, SPAWN_DROP_DIST_UP,
-    SPAWN_FORWARD_DISTANCE, SPAWN_VERTICAL_OFFSET,
+    RIGIDBODY_COLLISION_CONTINUOUS, SPAWN_DROP_DIST_UP, SPAWN_FORWARD_DISTANCE,
+    SPAWN_VERTICAL_OFFSET, SpawnPlacementOutcome, compute_spawn_position, format_spawn_status,
+    should_attempt_inventory_placement,
 };
 use crate::ui::{
-    draw_spawner_tab_inner, format_card_subtitle, truncate_cell_text, SpawnerUiState, GRID_COLUMNS,
-    ICON_SIZE, ITEMS_PER_PAGE,
+    GRID_COLUMNS, ICON_SIZE, ITEMS_PER_PAGE, SpawnerUiState, draw_spawner_tab_inner,
+    format_card_subtitle, truncate_cell_text,
 };
-use core::ffi::{c_char, c_void, CStr};
+use core::ffi::{CStr, c_char, c_void};
 use fots_modloader_abi::{
-    UiApi, UiChildFn, UiColumnFn, FOTS_ABI_VERSION, PLUGIN_FLAG_RUNTIME_INIT,
+    FOTS_ABI_VERSION, PLUGIN_FLAG_RUNTIME_INIT, UiApi, UiChildFn, UiColumnFn,
 };
 use fots_modloader_il2cpp::Vector3;
 use fots_modloader_sdk::generated::rvas as sdk_rvas;
@@ -278,33 +279,49 @@ fn catalog_graph_builds_bidirectional_links_across_all_rules() {
 
     let find = |id: &str| entries.iter().find(|e| e.id == id).unwrap();
     // 1. Case-insensitive Lock <-> Key code.
-    assert!(find("handcuffs_police")
-        .related_ids
-        .contains(&"key_police_cuffs".to_string()));
-    assert!(find("key_police_cuffs")
-        .related_ids
-        .contains(&"handcuffs_police".to_string()));
+    assert!(
+        find("handcuffs_police")
+            .related_ids
+            .contains(&"key_police_cuffs".to_string())
+    );
+    assert!(
+        find("key_police_cuffs")
+            .related_ids
+            .contains(&"handcuffs_police".to_string())
+    );
     // 2. replaceOnOwnerChange bidirectional.
-    assert!(find("collar_unrigged")
-        .related_ids
-        .contains(&"collar_rigged".to_string()));
-    assert!(find("collar_rigged")
-        .related_ids
-        .contains(&"collar_unrigged".to_string()));
+    assert!(
+        find("collar_unrigged")
+            .related_ids
+            .contains(&"collar_rigged".to_string())
+    );
+    assert!(
+        find("collar_rigged")
+            .related_ids
+            .contains(&"collar_unrigged".to_string())
+    );
     // 3. ItemGenerator.items bidirectional.
-    assert!(find("tape_roll")
-        .related_ids
-        .contains(&"tape_strip".to_string()));
-    assert!(find("tape_strip")
-        .related_ids
-        .contains(&"tape_roll".to_string()));
+    assert!(
+        find("tape_roll")
+            .related_ids
+            .contains(&"tape_strip".to_string())
+    );
+    assert!(
+        find("tape_strip")
+            .related_ids
+            .contains(&"tape_roll".to_string())
+    );
     // 4. Token-stem fallback bidirectional.
-    assert!(find("handcuffs_kate")
-        .related_ids
-        .contains(&"key_handcuffs_kate".to_string()));
-    assert!(find("key_handcuffs_kate")
-        .related_ids
-        .contains(&"handcuffs_kate".to_string()));
+    assert!(
+        find("handcuffs_kate")
+            .related_ids
+            .contains(&"key_handcuffs_kate".to_string())
+    );
+    assert!(
+        find("key_handcuffs_kate")
+            .related_ids
+            .contains(&"handcuffs_kate".to_string())
+    );
 }
 
 #[test]
@@ -549,18 +566,24 @@ fn spawner_tab_renders_paginated_cards_icons_and_actions_via_mock_ui_api() {
     }
 
     unsafe fn cstr(p: *const c_char) -> String {
-        if p.is_null() {
-            String::new()
-        } else {
-            CStr::from_ptr(p).to_string_lossy().into_owned()
+        unsafe {
+            if p.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(p).to_string_lossy().into_owned()
+            }
         }
     }
 
     unsafe extern "C" fn m_heading(ui: *mut c_void, text: *const c_char) {
-        (*(ui as *mut MockUi)).labels.push(cstr(text));
+        unsafe {
+            (*(ui as *mut MockUi)).labels.push(cstr(text));
+        }
     }
     unsafe extern "C" fn m_label(ui: *mut c_void, text: *const c_char) {
-        (*(ui as *mut MockUi)).labels.push(cstr(text));
+        unsafe {
+            (*(ui as *mut MockUi)).labels.push(cstr(text));
+        }
     }
     unsafe extern "C" fn m_colored_label(
         ui: *mut c_void,
@@ -569,16 +592,20 @@ fn spawner_tab_renders_paginated_cards_icons_and_actions_via_mock_ui_api() {
         _b: u8,
         text: *const c_char,
     ) {
-        (*(ui as *mut MockUi)).labels.push(cstr(text));
+        unsafe {
+            (*(ui as *mut MockUi)).labels.push(cstr(text));
+        }
     }
     unsafe extern "C" fn m_separator(_ui: *mut c_void) {}
     unsafe extern "C" fn m_button(ui: *mut c_void, text: *const c_char) -> u8 {
-        let st = &mut *(ui as *mut MockUi);
-        let s = cstr(text);
-        let idx = *st.button_counts.entry(s.clone()).or_insert(0);
-        *st.button_counts.get_mut(&s).unwrap() += 1;
-        st.buttons.push(s.clone());
-        u8::from(st.click_button_index.as_ref() == Some(&(s, idx)))
+        unsafe {
+            let st = &mut *(ui as *mut MockUi);
+            let s = cstr(text);
+            let idx = *st.button_counts.entry(s.clone()).or_insert(0);
+            *st.button_counts.get_mut(&s).unwrap() += 1;
+            st.buttons.push(s.clone());
+            u8::from(st.click_button_index.as_ref() == Some(&(s, idx)))
+        }
     }
     unsafe extern "C" fn m_checkbox(_ui: *mut c_void, _text: *const c_char, _v: *mut u8) -> u8 {
         0
@@ -620,7 +647,9 @@ fn spawner_tab_renders_paginated_cards_icons_and_actions_via_mock_ui_api() {
     }
     unsafe extern "C" fn m_progress_bar(_ui: *mut c_void, _f: f32, _t: *const c_char) {}
     unsafe extern "C" fn m_horizontal(ui: *mut c_void, cb: UiChildFn, ud: *mut c_void) {
-        cb(ui, &MOCK_UI_API as *const UiApi, ud);
+        unsafe {
+            cb(ui, &MOCK_UI_API as *const UiApi, ud);
+        }
     }
     unsafe extern "C" fn m_collapsing(
         ui: *mut c_void,
@@ -629,7 +658,9 @@ fn spawner_tab_renders_paginated_cards_icons_and_actions_via_mock_ui_api() {
         cb: UiChildFn,
         ud: *mut c_void,
     ) {
-        cb(ui, &MOCK_UI_API as *const UiApi, ud);
+        unsafe {
+            cb(ui, &MOCK_UI_API as *const UiApi, ud);
+        }
     }
     unsafe extern "C" fn m_zero_f32() -> f32 {
         0.0
@@ -639,11 +670,13 @@ fn spawner_tab_renders_paginated_cards_icons_and_actions_via_mock_ui_api() {
         text: *const c_char,
         selected: u8,
     ) -> u8 {
-        let st = &mut *(ui as *mut MockUi);
-        let s = cstr(text);
-        let clicked = st.click_tab.as_deref() == Some(s.as_str());
-        st.tabs.push((s, selected != 0));
-        u8::from(clicked)
+        unsafe {
+            let st = &mut *(ui as *mut MockUi);
+            let s = cstr(text);
+            let clicked = st.click_tab.as_deref() == Some(s.as_str());
+            st.tabs.push((s, selected != 0));
+            u8::from(clicked)
+        }
     }
     unsafe extern "C" fn m_combo_box(
         _ui: *mut c_void,
@@ -664,19 +697,25 @@ fn spawner_tab_renders_paginated_cards_icons_and_actions_via_mock_ui_api() {
         u1: f32,
         v1: f32,
     ) {
-        (*(ui as *mut MockUi))
-            .textures
-            .push((srv_ptr as usize, w, h, [u0, v0, u1, v1]));
+        unsafe {
+            (*(ui as *mut MockUi))
+                .textures
+                .push((srv_ptr as usize, w, h, [u0, v0, u1, v1]));
+        }
     }
     unsafe extern "C" fn m_columns(ui: *mut c_void, count: usize, cb: UiColumnFn, ud: *mut c_void) {
-        (*(ui as *mut MockUi)).grid_rows.push(count);
-        for col in 0..count {
-            cb(ui, &MOCK_UI_API as *const UiApi, col, ud);
+        unsafe {
+            (*(ui as *mut MockUi)).grid_rows.push(count);
+            for col in 0..count {
+                cb(ui, &MOCK_UI_API as *const UiApi, col, ud);
+            }
         }
     }
     unsafe extern "C" fn m_card_begin(ui: *mut c_void, cb: UiChildFn, ud: *mut c_void) {
-        (*(ui as *mut MockUi)).cards_drawn += 1;
-        cb(ui, &MOCK_UI_API as *const UiApi, ud);
+        unsafe {
+            (*(ui as *mut MockUi)).cards_drawn += 1;
+            cb(ui, &MOCK_UI_API as *const UiApi, ud);
+        }
     }
 
     static MOCK_UI_API: UiApi = UiApi {

@@ -3,8 +3,8 @@
 //! `Proto.ItemKit`, `CharacterTemplate.initialItemKits`, and `Resources.FindObjectsOfTypeAll`).
 
 use crate::rvas::{
-    discover_live_item_templates, normalize_prefab_id, read_item_canonical_id, LiveItemTemplate,
-    TemplateSource, METHOD_OPERABLE_GET_SHORT_NAME,
+    LiveItemTemplate, METHOD_OPERABLE_GET_SHORT_NAME, TemplateSource, discover_live_item_templates,
+    normalize_prefab_id, read_item_canonical_id,
 };
 use fots_modloader_il2cpp::{Il2CppObject, Il2CppString as RawIl2CppString};
 use fots_modloader_sdk::generated::{offsets, types};
@@ -12,7 +12,7 @@ use fots_modloader_sdk::il2cpp::{
     read_field, read_il2cpp_string, read_object_collection, read_string_field,
 };
 use fots_modloader_sdk::unity::{
-    is_unity_object_alive, read_repository, read_unity_object_name, Component, GameObject,
+    Component, GameObject, is_unity_object_alive, read_repository, read_unity_object_name,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -395,10 +395,10 @@ pub fn build_catalog_entries(raw_items: Vec<RawCatalogItem>) -> Vec<CatalogEntry
     // 2. Bidirectional replaceOnOwnerChange (unrigged <-> rigged).
     // 3. Bidirectional ItemGenerator.items (generator <-> generated pieces).
     for (idx, item) in deduped.iter().enumerate() {
-        if let Some(target_name) = item.replace_on_owner_change.as_deref() {
-            if let Some(&other) = lower_id_to_idx.get(&target_name.trim().to_ascii_lowercase()) {
-                add_edge(&mut links, idx, other);
-            }
+        if let Some(target_name) = item.replace_on_owner_change.as_deref()
+            && let Some(&other) = lower_id_to_idx.get(&target_name.trim().to_ascii_lowercase())
+        {
+            add_edge(&mut links, idx, other);
         }
         for gen_name in &item.generated_prefabs {
             if let Some(&other) = lower_id_to_idx.get(&gen_name.trim().to_ascii_lowercase()) {
@@ -410,10 +410,10 @@ pub fn build_catalog_entries(raw_items: Vec<RawCatalogItem>) -> Vec<CatalogEntry
     // 4. Lightweight token-stem fallback (`key_<stem>` <-> `<stem>`).
     for (idx, item) in deduped.iter().enumerate() {
         let lower = item.id.to_ascii_lowercase();
-        if let Some(stem) = strip_key_stem(&lower) {
-            if let Some(&other) = lower_id_to_idx.get(stem) {
-                add_edge(&mut links, idx, other);
-            }
+        if let Some(stem) = strip_key_stem(&lower)
+            && let Some(&other) = lower_id_to_idx.get(stem)
+        {
+            add_edge(&mut links, idx, other);
         }
     }
 
@@ -502,66 +502,70 @@ struct RepoTagPtrs {
 }
 
 unsafe fn read_repo_tags(repo: *mut Il2CppObject) -> RepoTagPtrs {
-    let tags_obj: *mut Il2CppObject = read_field(repo, offsets::proto::repository::instance::TAGS);
-    if tags_obj.is_null() {
-        return RepoTagPtrs {
-            accessory: core::ptr::null_mut(),
-            cloth: core::ptr::null_mut(),
-            restraint: core::ptr::null_mut(),
-            tool: core::ptr::null_mut(),
-            container: core::ptr::null_mut(),
-            weapon: core::ptr::null_mut(),
-            wearable: core::ptr::null_mut(),
-        };
-    }
-    RepoTagPtrs {
-        accessory: read_field(
-            tags_obj,
-            offsets::proto::repository_tags::instance::ACCESSORY,
-        ),
-        cloth: read_field(tags_obj, offsets::proto::repository_tags::instance::CLOTH),
-        restraint: read_field(
-            tags_obj,
-            offsets::proto::repository_tags::instance::RESTRAINT,
-        ),
-        tool: read_field(tags_obj, offsets::proto::repository_tags::instance::TOOL),
-        container: read_field(
-            tags_obj,
-            offsets::proto::repository_tags::instance::CONTAINER,
-        ),
-        weapon: read_field(tags_obj, offsets::proto::repository_tags::instance::WEAPON),
-        wearable: read_field(
-            tags_obj,
-            offsets::proto::repository_tags::instance::WEARABLE,
-        ),
+    unsafe {
+        let tags_obj: *mut Il2CppObject =
+            read_field(repo, offsets::proto::repository::instance::TAGS);
+        if tags_obj.is_null() {
+            return RepoTagPtrs {
+                accessory: core::ptr::null_mut(),
+                cloth: core::ptr::null_mut(),
+                restraint: core::ptr::null_mut(),
+                tool: core::ptr::null_mut(),
+                container: core::ptr::null_mut(),
+                weapon: core::ptr::null_mut(),
+                wearable: core::ptr::null_mut(),
+            };
+        }
+        RepoTagPtrs {
+            accessory: read_field(
+                tags_obj,
+                offsets::proto::repository_tags::instance::ACCESSORY,
+            ),
+            cloth: read_field(tags_obj, offsets::proto::repository_tags::instance::CLOTH),
+            restraint: read_field(
+                tags_obj,
+                offsets::proto::repository_tags::instance::RESTRAINT,
+            ),
+            tool: read_field(tags_obj, offsets::proto::repository_tags::instance::TOOL),
+            container: read_field(
+                tags_obj,
+                offsets::proto::repository_tags::instance::CONTAINER,
+            ),
+            weapon: read_field(tags_obj, offsets::proto::repository_tags::instance::WEAPON),
+            wearable: read_field(
+                tags_obj,
+                offsets::proto::repository_tags::instance::WEARABLE,
+            ),
+        }
     }
 }
 
 unsafe fn read_item_display_name(item: *mut Il2CppObject, fallback_id: &str) -> String {
-    if let Ok(raw) = METHOD_OPERABLE_GET_SHORT_NAME.call0(item) {
-        if let Some(s) = read_il2cpp_string(raw as *mut RawIl2CppString)
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+    unsafe {
+        if let Ok(raw) = METHOD_OPERABLE_GET_SHORT_NAME.call0(item)
+            && let Some(s) = read_il2cpp_string(raw as *mut RawIl2CppString)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
         {
             return s;
         }
+        if let Some(s) = read_string_field(
+            item,
+            offsets::proto::operable::instance::SHORT_NAME_OVERRIDE,
+        ) {
+            return s;
+        }
+        if let Some(s) = read_string_field(item, offsets::proto::operable::instance::SHORT_NAME) {
+            return s;
+        }
+        if let Some(s) = read_string_field(item, offsets::proto::actor::instance::DISPLAY_NAME) {
+            return s;
+        }
+        if let Some(s) = read_string_field(item, offsets::proto::actor::instance::NAME) {
+            return s;
+        }
+        fallback_id.to_string()
     }
-    if let Some(s) = read_string_field(
-        item,
-        offsets::proto::operable::instance::SHORT_NAME_OVERRIDE,
-    ) {
-        return s;
-    }
-    if let Some(s) = read_string_field(item, offsets::proto::operable::instance::SHORT_NAME) {
-        return s;
-    }
-    if let Some(s) = read_string_field(item, offsets::proto::actor::instance::DISPLAY_NAME) {
-        return s;
-    }
-    if let Some(s) = read_string_field(item, offsets::proto::actor::instance::NAME) {
-        return s;
-    }
-    fallback_id.to_string()
 }
 
 /// Result of a live Unity main-thread full item scan: persisted metadata + live template pointers.
@@ -577,153 +581,157 @@ pub struct CatalogScanResult {
 /// # Safety
 /// Must be called on the Unity main thread while `is_playing && !loading_scenes`.
 pub unsafe fn scan_full_item_catalog() -> Result<CatalogScanResult, String> {
-    let repo_tags = read_repository()
-        .map(|repo| read_repo_tags(repo))
-        .unwrap_or(RepoTagPtrs {
-            accessory: core::ptr::null_mut(),
-            cloth: core::ptr::null_mut(),
-            restraint: core::ptr::null_mut(),
-            tool: core::ptr::null_mut(),
-            container: core::ptr::null_mut(),
-            weapon: core::ptr::null_mut(),
-            wearable: core::ptr::null_mut(),
-        });
+    unsafe {
+        let repo_tags = read_repository()
+            .map(|repo| read_repo_tags(repo))
+            .unwrap_or(RepoTagPtrs {
+                accessory: core::ptr::null_mut(),
+                cloth: core::ptr::null_mut(),
+                restraint: core::ptr::null_mut(),
+                tool: core::ptr::null_mut(),
+                container: core::ptr::null_mut(),
+                weapon: core::ptr::null_mut(),
+                wearable: core::ptr::null_mut(),
+            });
 
-    let templates = discover_live_item_templates();
-    if templates.is_empty() {
-        return Err("No spawnable Proto.Item templates discovered".to_string());
-    }
-
-    let mut raw_items = Vec::with_capacity(templates.len());
-    let mut live_templates = HashMap::with_capacity(templates.len());
-
-    for tmpl in templates {
-        let item = tmpl.item_ptr as *mut Il2CppObject;
-        let prefab_go = tmpl.go_ptr as *mut Il2CppObject;
-        if !is_unity_object_alive(item) || !is_unity_object_alive(prefab_go) {
-            continue;
+        let templates = discover_live_item_templates();
+        if templates.is_empty() {
+            return Err("No spawnable Proto.Item templates discovered".to_string());
         }
 
-        let id = tmpl.id.clone();
-        let display_name = read_item_display_name(item, &id);
-        let displayed_on_screen =
-            read_field::<u8>(item, offsets::proto::item::instance::DISPLAYED_ON_SCREEN) != 0;
+        let mut raw_items = Vec::with_capacity(templates.len());
+        let mut live_templates = HashMap::with_capacity(templates.len());
 
-        // Query ItemExtension components ONLY on the item's own GameObject (never GetComponentInChildren),
-        // otherwise scene lockers/closets inherit Key/Restraint/Weapon components from items stored inside them.
-        let restraint = GameObject::get_component_meta(prefab_go, types::proto::ITEM_RESTRAINT);
-        let lock = GameObject::get_component_meta(prefab_go, types::proto::ITEM_LOCK);
-        let key = GameObject::get_component_meta(prefab_go, types::proto::ITEM_KEY);
-        let firearm = GameObject::get_component_meta(prefab_go, types::proto::ITEM_FIREARM);
-        let bullet = GameObject::get_component_meta(prefab_go, types::proto::ITEM_BULLET);
-        let melee = GameObject::get_component_meta(prefab_go, types::proto::ITEM_MELEE_WEAPON);
-        let generator = GameObject::get_component_meta(prefab_go, types::proto::ITEM_GENERATOR);
-
-        let capacity_raw: i32 = read_field(item, offsets::proto::item::instance::CAPACITY);
-        let has_capacity = capacity_raw > 0 && capacity_raw < 0x7F80_0000;
-
-        let category_token: *mut Il2CppObject =
-            read_field(item, offsets::proto::actor::instance::CATEGORY);
-        let category_token_name = read_unity_object_name(category_token);
-
-        let mut sig = CategorySignals {
-            has_restraint: restraint.is_some(),
-            has_lock: lock.is_some(),
-            has_key: key.is_some(),
-            has_firearm: firearm.is_some(),
-            has_bullet: bullet.is_some(),
-            has_melee_weapon: melee.is_some(),
-            has_generator: generator.is_some(),
-            has_capacity,
-            category_token_name,
-            ..CategorySignals::default()
-        };
-
-        let tags_collection: *mut Il2CppObject =
-            read_field(item, offsets::proto::persistent::instance::TAGS);
-        let cached_tags_collection: *mut Il2CppObject =
-            read_field(item, offsets::proto::item::instance::CACHED_TAGS);
-        let mut all_tags = read_object_collection(tags_collection);
-        all_tags.extend(read_object_collection(cached_tags_collection));
-        for tag_ptr in all_tags {
-            if tag_ptr.is_null() {
+        for tmpl in templates {
+            let item = tmpl.item_ptr as *mut Il2CppObject;
+            let prefab_go = tmpl.go_ptr as *mut Il2CppObject;
+            if !is_unity_object_alive(item) || !is_unity_object_alive(prefab_go) {
                 continue;
             }
-            if !repo_tags.restraint.is_null() && tag_ptr == repo_tags.restraint {
-                sig.tag_restraint = true;
-            }
-            if !repo_tags.cloth.is_null() && tag_ptr == repo_tags.cloth {
-                sig.tag_cloth = true;
-            }
-            if !repo_tags.wearable.is_null() && tag_ptr == repo_tags.wearable {
-                sig.tag_wearable = true;
-            }
-            if !repo_tags.accessory.is_null() && tag_ptr == repo_tags.accessory {
-                sig.tag_accessory = true;
-            }
-            if !repo_tags.container.is_null() && tag_ptr == repo_tags.container {
-                sig.tag_container = true;
-            }
-            if !repo_tags.tool.is_null() && tag_ptr == repo_tags.tool {
-                sig.tag_tool = true;
-            }
-            if !repo_tags.weapon.is_null() && tag_ptr == repo_tags.weapon {
-                sig.tag_weapon = true;
-            }
-        }
 
-        let lock_code =
-            lock.and_then(|l| read_string_field(l, offsets::proto::item_lock::instance::CODE));
-        let key_code =
-            key.and_then(|k| read_string_field(k, offsets::proto::item_key::instance::CODE));
+            let id = tmpl.id.clone();
+            let display_name = read_item_display_name(item, &id);
+            let displayed_on_screen =
+                read_field::<u8>(item, offsets::proto::item::instance::DISPLAYED_ON_SCREEN) != 0;
 
-        let replace_item: *mut Il2CppObject = read_field(
-            item,
-            offsets::proto::item::instance::REPLACE_ON_OWNER_CHANGE,
-        );
-        let replace_on_owner_change = if is_unity_object_alive(replace_item) {
-            let replace_go = Component::game_object(replace_item).unwrap_or(replace_item);
-            read_item_canonical_id(replace_item, replace_go)
-                .or_else(|| read_unity_object_name(replace_item).map(|s| normalize_prefab_id(&s)))
-        } else {
-            None
-        };
+            // Query ItemExtension components ONLY on the item's own GameObject (never GetComponentInChildren),
+            // otherwise scene lockers/closets inherit Key/Restraint/Weapon components from items stored inside them.
+            let restraint = GameObject::get_component_meta(prefab_go, types::proto::ITEM_RESTRAINT);
+            let lock = GameObject::get_component_meta(prefab_go, types::proto::ITEM_LOCK);
+            let key = GameObject::get_component_meta(prefab_go, types::proto::ITEM_KEY);
+            let firearm = GameObject::get_component_meta(prefab_go, types::proto::ITEM_FIREARM);
+            let bullet = GameObject::get_component_meta(prefab_go, types::proto::ITEM_BULLET);
+            let melee = GameObject::get_component_meta(prefab_go, types::proto::ITEM_MELEE_WEAPON);
+            let generator = GameObject::get_component_meta(prefab_go, types::proto::ITEM_GENERATOR);
 
-        let mut generated_prefabs = Vec::new();
-        if let Some(gen_comp) = generator {
-            // Proto.ItemGenerator.items (+0x48) is `List<Proto.Item>` (never GameObject).
-            let gen_items_col: *mut Il2CppObject =
-                read_field(gen_comp, offsets::proto::item_generator::instance::ITEMS);
-            for gen_item in read_object_collection(gen_items_col) {
-                if !is_unity_object_alive(gen_item) {
+            let capacity_raw: i32 = read_field(item, offsets::proto::item::instance::CAPACITY);
+            let has_capacity = capacity_raw > 0 && capacity_raw < 0x7F80_0000;
+
+            let category_token: *mut Il2CppObject =
+                read_field(item, offsets::proto::actor::instance::CATEGORY);
+            let category_token_name = read_unity_object_name(category_token);
+
+            let mut sig = CategorySignals {
+                has_restraint: restraint.is_some(),
+                has_lock: lock.is_some(),
+                has_key: key.is_some(),
+                has_firearm: firearm.is_some(),
+                has_bullet: bullet.is_some(),
+                has_melee_weapon: melee.is_some(),
+                has_generator: generator.is_some(),
+                has_capacity,
+                category_token_name,
+                ..CategorySignals::default()
+            };
+
+            let tags_collection: *mut Il2CppObject =
+                read_field(item, offsets::proto::persistent::instance::TAGS);
+            let cached_tags_collection: *mut Il2CppObject =
+                read_field(item, offsets::proto::item::instance::CACHED_TAGS);
+            let mut all_tags = read_object_collection(tags_collection);
+            all_tags.extend(read_object_collection(cached_tags_collection));
+            for tag_ptr in all_tags {
+                if tag_ptr.is_null() {
                     continue;
                 }
-                let gen_go = Component::game_object(gen_item).unwrap_or(gen_item);
-                let gen_name = read_item_canonical_id(gen_item, gen_go)
-                    .or_else(|| read_unity_object_name(gen_item).map(|s| normalize_prefab_id(&s)));
-                if let Some(name) = gen_name.filter(|s| !s.is_empty()) {
-                    generated_prefabs.push(name);
+                if !repo_tags.restraint.is_null() && tag_ptr == repo_tags.restraint {
+                    sig.tag_restraint = true;
+                }
+                if !repo_tags.cloth.is_null() && tag_ptr == repo_tags.cloth {
+                    sig.tag_cloth = true;
+                }
+                if !repo_tags.wearable.is_null() && tag_ptr == repo_tags.wearable {
+                    sig.tag_wearable = true;
+                }
+                if !repo_tags.accessory.is_null() && tag_ptr == repo_tags.accessory {
+                    sig.tag_accessory = true;
+                }
+                if !repo_tags.container.is_null() && tag_ptr == repo_tags.container {
+                    sig.tag_container = true;
+                }
+                if !repo_tags.tool.is_null() && tag_ptr == repo_tags.tool {
+                    sig.tag_tool = true;
+                }
+                if !repo_tags.weapon.is_null() && tag_ptr == repo_tags.weapon {
+                    sig.tag_weapon = true;
                 }
             }
+
+            let lock_code =
+                lock.and_then(|l| read_string_field(l, offsets::proto::item_lock::instance::CODE));
+            let key_code =
+                key.and_then(|k| read_string_field(k, offsets::proto::item_key::instance::CODE));
+
+            let replace_item: *mut Il2CppObject = read_field(
+                item,
+                offsets::proto::item::instance::REPLACE_ON_OWNER_CHANGE,
+            );
+            let replace_on_owner_change = if is_unity_object_alive(replace_item) {
+                let replace_go = Component::game_object(replace_item).unwrap_or(replace_item);
+                read_item_canonical_id(replace_item, replace_go).or_else(|| {
+                    read_unity_object_name(replace_item).map(|s| normalize_prefab_id(&s))
+                })
+            } else {
+                None
+            };
+
+            let mut generated_prefabs = Vec::new();
+            if let Some(gen_comp) = generator {
+                // Proto.ItemGenerator.items (+0x48) is `List<Proto.Item>` (never GameObject).
+                let gen_items_col: *mut Il2CppObject =
+                    read_field(gen_comp, offsets::proto::item_generator::instance::ITEMS);
+                for gen_item in read_object_collection(gen_items_col) {
+                    if !is_unity_object_alive(gen_item) {
+                        continue;
+                    }
+                    let gen_go = Component::game_object(gen_item).unwrap_or(gen_item);
+                    let gen_name = read_item_canonical_id(gen_item, gen_go).or_else(|| {
+                        read_unity_object_name(gen_item).map(|s| normalize_prefab_id(&s))
+                    });
+                    if let Some(name) = gen_name.filter(|s| !s.is_empty()) {
+                        generated_prefabs.push(name);
+                    }
+                }
+            }
+
+            let source = CatalogSource::from(tmpl.source);
+            live_templates.insert(id.to_ascii_lowercase(), tmpl);
+            raw_items.push(RawCatalogItem {
+                id,
+                display_name,
+                category: classify_item(&sig),
+                displayed_on_screen,
+                source,
+                lock_code,
+                key_code,
+                replace_on_owner_change,
+                generated_prefabs,
+            });
         }
 
-        let source = CatalogSource::from(tmpl.source);
-        live_templates.insert(id.to_ascii_lowercase(), tmpl);
-        raw_items.push(RawCatalogItem {
-            id,
-            display_name,
-            category: classify_item(&sig),
-            displayed_on_screen,
-            source,
-            lock_code,
-            key_code,
-            replace_on_owner_change,
-            generated_prefabs,
-        });
+        Ok(CatalogScanResult {
+            entries: build_catalog_entries(raw_items),
+            live_templates,
+        })
     }
-
-    Ok(CatalogScanResult {
-        entries: build_catalog_entries(raw_items),
-        live_templates,
-    })
 }

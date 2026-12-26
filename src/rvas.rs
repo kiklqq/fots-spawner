@@ -7,7 +7,7 @@ use fots_modloader_sdk::generated::{rvas, types};
 use std::sync::OnceLock;
 
 pub use crate::unity_ops::*;
-pub use fots_modloader_sdk::il2cpp::invoke::{invoke_raw, CachedMethod, CachedRvaMethod};
+pub use fots_modloader_sdk::il2cpp::invoke::{CachedMethod, CachedRvaMethod, invoke_raw};
 pub use fots_modloader_sdk::unity::TYPE_UNITY_RESOURCES;
 
 /// Verified `GameAssembly.dll` RVAs used by the Item Spawner.
@@ -99,13 +99,15 @@ static TEXTURE_NATIVE_PTR_ICALL: OnceLock<Option<FnTextureGetNativePtr>> = OnceL
 /// # Safety
 /// Must be called after `il2cpp_init` on the Unity main thread.
 pub unsafe fn resolve_texture_native_ptr_icall() -> Option<FnTextureGetNativePtr> {
-    let api = Il2CppApi::get()?;
-    *TEXTURE_NATIVE_PTR_ICALL.get_or_init(|| {
-        let fn_ptr =
-            (api.il2cpp_resolve_icall)(c"UnityEngine.Texture::GetNativeTexturePtr".as_ptr());
-        (!fn_ptr.is_null())
-            .then(|| core::mem::transmute::<*const c_void, FnTextureGetNativePtr>(fn_ptr))
-    })
+    unsafe {
+        let api = Il2CppApi::get()?;
+        *TEXTURE_NATIVE_PTR_ICALL.get_or_init(|| {
+            let fn_ptr =
+                (api.il2cpp_resolve_icall)(c"UnityEngine.Texture::GetNativeTexturePtr".as_ptr());
+            (!fn_ptr.is_null())
+                .then(|| core::mem::transmute::<*const c_void, FnTextureGetNativePtr>(fn_ptr))
+        })
+    }
 }
 
 pub static METHOD_GAME_MANAGER_INSTANTIATE_ITEM: CachedRvaMethod = CachedRvaMethod::new(

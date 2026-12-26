@@ -1,7 +1,7 @@
 [package]
 name = "fots-spawner"
 version = "0.0.1"
-edition = "2021"
+edition = "2024"
 license = "MIT"
 authors = ["kiklqq"]
 description = "In-game item spawner overlay mod for Flight of the Swallow"

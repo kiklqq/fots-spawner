@@ -5,8 +5,8 @@
 //! lazy DX11 preview icons, and sprites preserve their true aspect ratio inside uniform tiles.
 
 use crate::catalog::{CatalogEntry, ItemCategory};
-use crate::icons::{fit_icon_dimensions, CachedIcon};
-use crate::search::{query_catalog, SearchHit};
+use crate::icons::{CachedIcon, fit_icon_dimensions};
+use crate::search::{SearchHit, query_catalog};
 use core::ffi::{c_char, c_void};
 use fots_modloader_abi::UiApi;
 use fots_modloader_sdk::win_str::to_cstring;
@@ -116,21 +116,23 @@ struct TopBarCtx<'a> {
 }
 
 unsafe extern "C" fn draw_top_bar_cb(ui: *mut c_void, api: *const UiApi, user_data: *mut c_void) {
-    let ctx = &mut *(user_data as *mut TopBarCtx<'_>);
-    let api = &*api;
+    unsafe {
+        let ctx = &mut *(user_data as *mut TopBarCtx<'_>);
+        let api = &*api;
 
-    let search_lbl = c"Search";
-    let _ = (api.text_input)(
-        ui,
-        search_lbl.as_ptr(),
-        ctx.state.search_buf.as_mut_ptr(),
-        ctx.state.search_buf.len(),
-        &mut ctx.state.search_len,
-    );
-    if (api.button)(ui, c"Refresh".as_ptr()) != 0 {
-        *ctx.request_refresh = true;
+        let search_lbl = c"Search";
+        let _ = (api.text_input)(
+            ui,
+            search_lbl.as_ptr(),
+            ctx.state.search_buf.as_mut_ptr(),
+            ctx.state.search_buf.len(),
+            &mut ctx.state.search_len,
+        );
+        if (api.button)(ui, c"Refresh".as_ptr()) != 0 {
+            *ctx.request_refresh = true;
+        }
+        let _ = (api.checkbox)(ui, c"Show Hidden".as_ptr(), &mut ctx.state.show_hidden);
     }
-    let _ = (api.checkbox)(ui, c"Show Hidden".as_ptr(), &mut ctx.state.show_hidden);
 }
 
 struct CategoryBarCtx<'a> {
@@ -142,14 +144,16 @@ unsafe extern "C" fn draw_category_bar_cb(
     api: *const UiApi,
     user_data: *mut c_void,
 ) {
-    let ctx = &mut *(user_data as *mut CategoryBarCtx<'_>);
-    let api = &*api;
+    unsafe {
+        let ctx = &mut *(user_data as *mut CategoryBarCtx<'_>);
+        let api = &*api;
 
-    for cat in ItemCategory::ALL_TABS {
-        let lbl = to_cstring(cat.label());
-        let is_selected = u8::from(*ctx.selected == cat);
-        if (api.selectable_tab)(ui, lbl.as_ptr(), is_selected) != 0 {
-            *ctx.selected = cat;
+        for cat in ItemCategory::ALL_TABS {
+            let lbl = to_cstring(cat.label());
+            let is_selected = u8::from(*ctx.selected == cat);
+            if (api.selectable_tab)(ui, lbl.as_ptr(), is_selected) != 0 {
+                *ctx.selected = cat;
+            }
         }
     }
 }
@@ -161,18 +165,20 @@ struct PagerBarCtx<'a> {
 }
 
 unsafe extern "C" fn draw_pager_bar_cb(ui: *mut c_void, api: *const UiApi, user_data: *mut c_void) {
-    let ctx = &mut *(user_data as *mut PagerBarCtx<'_>);
-    let api = &*api;
+    unsafe {
+        let ctx = &mut *(user_data as *mut PagerBarCtx<'_>);
+        let api = &*api;
 
-    (api.colored_label)(ui, 152, 160, 178, ctx.summary.as_ptr());
-    if ctx.total_pages > 1 {
-        if (api.button)(ui, c"Prev".as_ptr()) != 0 && *ctx.page > 0 {
-            *ctx.page -= 1;
-        }
-        let page_lbl = to_cstring(&format!("Page {} / {}", *ctx.page + 1, ctx.total_pages));
-        (api.colored_label)(ui, 180, 188, 204, page_lbl.as_ptr());
-        if (api.button)(ui, c"Next".as_ptr()) != 0 && *ctx.page + 1 < ctx.total_pages {
-            *ctx.page += 1;
+        (api.colored_label)(ui, 152, 160, 178, ctx.summary.as_ptr());
+        if ctx.total_pages > 1 {
+            if (api.button)(ui, c"Prev".as_ptr()) != 0 && *ctx.page > 0 {
+                *ctx.page -= 1;
+            }
+            let page_lbl = to_cstring(&format!("Page {} / {}", *ctx.page + 1, ctx.total_pages));
+            (api.colored_label)(ui, 180, 188, 204, page_lbl.as_ptr());
+            if (api.button)(ui, c"Next".as_ptr()) != 0 && *ctx.page + 1 < ctx.total_pages {
+                *ctx.page += 1;
+            }
         }
     }
 }
@@ -186,29 +192,31 @@ struct ItemCardCtx {
 }
 
 unsafe extern "C" fn draw_item_card_cb(ui: *mut c_void, api: *const UiApi, user_data: *mut c_void) {
-    let ctx = &mut *(user_data as *mut ItemCardCtx);
-    let api = &*api;
+    unsafe {
+        let ctx = &mut *(user_data as *mut ItemCardCtx);
+        let api = &*api;
 
-    let (srv_ptr, draw_w, draw_h, [u0, v0, u1, v1]) = match ctx.icon {
-        Some(ic) => {
-            let (w, h) = fit_icon_dimensions(ICON_SIZE, ic.aspect);
-            (ic.srv_ptr as *mut c_void, w, h, ic.uv)
+        let (srv_ptr, draw_w, draw_h, [u0, v0, u1, v1]) = match ctx.icon {
+            Some(ic) => {
+                let (w, h) = fit_icon_dimensions(ICON_SIZE, ic.aspect);
+                (ic.srv_ptr as *mut c_void, w, h, ic.uv)
+            }
+            None => (
+                core::ptr::null_mut(),
+                ICON_SIZE,
+                ICON_SIZE,
+                [0.0, 0.0, 1.0, 1.0],
+            ),
+        };
+        (api.draw_native_texture)(ui, srv_ptr, draw_w, draw_h, u0, v0, u1, v1);
+        (api.colored_label)(ui, 232, 236, 244, ctx.display_name.as_ptr());
+        if let Some(subtitle) = &ctx.subtitle {
+            (api.colored_label)(ui, 134, 142, 162, subtitle.as_ptr());
         }
-        None => (
-            core::ptr::null_mut(),
-            ICON_SIZE,
-            ICON_SIZE,
-            [0.0, 0.0, 1.0, 1.0],
-        ),
-    };
-    (api.draw_native_texture)(ui, srv_ptr, draw_w, draw_h, u0, v0, u1, v1);
-    (api.colored_label)(ui, 232, 236, 244, ctx.display_name.as_ptr());
-    if let Some(subtitle) = &ctx.subtitle {
-        (api.colored_label)(ui, 134, 142, 162, subtitle.as_ptr());
-    }
 
-    if (api.button)(ui, c"Spawn".as_ptr()) != 0 {
-        ctx.spawn_clicked = true;
+        if (api.button)(ui, c"Spawn".as_ptr()) != 0 {
+            ctx.spawn_clicked = true;
+        }
     }
 }
 
@@ -222,15 +230,17 @@ unsafe extern "C" fn draw_grid_row_cb(
     col_idx: usize,
     user_data: *mut c_void,
 ) {
-    let ctx = &mut *(user_data as *mut GridRowCtx);
-    let api = &*api;
+    unsafe {
+        let ctx = &mut *(user_data as *mut GridRowCtx);
+        let api = &*api;
 
-    if let Some(Some(card_ctx)) = ctx.cells.get_mut(col_idx) {
-        (api.card_begin)(
-            ui,
-            draw_item_card_cb,
-            (card_ctx as *mut ItemCardCtx).cast::<c_void>(),
-        );
+        if let Some(Some(card_ctx)) = ctx.cells.get_mut(col_idx) {
+            (api.card_begin)(
+                ui,
+                draw_item_card_cb,
+                (card_ctx as *mut ItemCardCtx).cast::<c_void>(),
+            );
+        }
     }
 }
 
@@ -251,121 +261,123 @@ pub unsafe fn draw_spawner_tab_inner<F>(
 where
     F: FnMut(&str) -> Option<CachedIcon>,
 {
-    let mut actions = UiFrameActions::default();
+    unsafe {
+        let mut actions = UiFrameActions::default();
 
-    // 1. Top search / Refresh / Show Hidden bar.
-    let mut top_ctx = TopBarCtx {
-        state,
-        request_refresh: &mut actions.request_refresh,
-    };
-    (api.horizontal_begin)(
-        ui,
-        draw_top_bar_cb,
-        (&mut top_ctx as *mut TopBarCtx<'_>) as *mut c_void,
-    );
-
-    // 2. Category tab bar.
-    let mut cat_ctx = CategoryBarCtx {
-        selected: &mut state.selected_category,
-    };
-    (api.horizontal_begin)(
-        ui,
-        draw_category_bar_cb,
-        (&mut cat_ctx as *mut CategoryBarCtx<'_>) as *mut c_void,
-    );
-
-    let query = state.search_query();
-    let query_key = (query.clone(), state.selected_category, state.show_hidden);
-    if state.last_query_key != query_key {
-        state.page = 0;
-        state.last_query_key = query_key;
-    }
-
-    let hits: Vec<SearchHit<'_>> = query_catalog(
-        entries,
-        &query,
-        state.selected_category,
-        state.show_hidden != 0,
-    );
-    let total_pages = hits.len().div_ceil(ITEMS_PER_PAGE).max(1);
-    if state.page >= total_pages {
-        state.page = total_pages - 1;
-    }
-
-    // 3. Summary & pagination bar.
-    let summary_text = if entries.is_empty() && !catalog_indexed {
-        "Catalog not indexed yet — enter a world or click Refresh.".to_string()
-    } else if query.trim().is_empty() {
-        format!("{} items ({} total in catalog)", hits.len(), entries.len())
-    } else {
-        format!("{} matches for \"{}\"", hits.len(), query.trim())
-    };
-    let mut pager_ctx = PagerBarCtx {
-        summary: to_cstring(&summary_text),
-        page: &mut state.page,
-        total_pages,
-    };
-    (api.horizontal_begin)(
-        ui,
-        draw_pager_bar_cb,
-        (&mut pager_ctx as *mut PagerBarCtx<'_>) as *mut c_void,
-    );
-
-    if !state.status_text.is_empty() {
-        let status_c = to_cstring(&state.status_text);
-        let (r, g, b) = if state.status_is_error {
-            (238, 108, 108)
-        } else {
-            (116, 214, 146)
+        // 1. Top search / Refresh / Show Hidden bar.
+        let mut top_ctx = TopBarCtx {
+            state,
+            request_refresh: &mut actions.request_refresh,
         };
-        (api.colored_label)(ui, r, g, b, status_c.as_ptr());
-    }
-
-    (api.separator)(ui);
-
-    if hits.is_empty() {
-        let empty_msg = if entries.is_empty() {
-            c"No items indexed yet."
-        } else {
-            c"No matching items."
-        };
-        (api.colored_label)(ui, 142, 150, 168, empty_msg.as_ptr() as *const c_char);
-        return actions;
-    }
-
-    // 4. Visible page rendered as a 4-column grid of uniform item cards
-    //    (lazy icon resolution ONLY for visible cards).
-    let start = state.page * ITEMS_PER_PAGE;
-    let end = (start + ITEMS_PER_PAGE).min(hits.len());
-    for row_hits in hits[start..end].chunks(GRID_COLUMNS) {
-        let mut cells: [Option<ItemCardCtx>; GRID_COLUMNS] = [None, None, None, None];
-        for (col, hit) in row_hits.iter().enumerate() {
-            let entry = hit.entry;
-            let icon = icon_resolver(&entry.id);
-            let title = truncate_cell_text(&entry.display_name, MAX_CARD_TITLE_CHARS);
-            let subtitle =
-                format_card_subtitle(entry.category, state.selected_category).map(to_cstring);
-            cells[col] = Some(ItemCardCtx {
-                id: entry.id.clone(),
-                icon,
-                display_name: to_cstring(&title),
-                subtitle,
-                spawn_clicked: false,
-            });
-        }
-        let mut row_ctx = GridRowCtx { cells };
-        (api.columns)(
+        (api.horizontal_begin)(
             ui,
-            GRID_COLUMNS,
-            draw_grid_row_cb,
-            (&mut row_ctx as *mut GridRowCtx).cast::<c_void>(),
+            draw_top_bar_cb,
+            (&mut top_ctx as *mut TopBarCtx<'_>) as *mut c_void,
         );
-        for card in row_ctx.cells.into_iter().flatten() {
-            if card.spawn_clicked {
-                actions.spawn_ids.push(card.id);
+
+        // 2. Category tab bar.
+        let mut cat_ctx = CategoryBarCtx {
+            selected: &mut state.selected_category,
+        };
+        (api.horizontal_begin)(
+            ui,
+            draw_category_bar_cb,
+            (&mut cat_ctx as *mut CategoryBarCtx<'_>) as *mut c_void,
+        );
+
+        let query = state.search_query();
+        let query_key = (query.clone(), state.selected_category, state.show_hidden);
+        if state.last_query_key != query_key {
+            state.page = 0;
+            state.last_query_key = query_key;
+        }
+
+        let hits: Vec<SearchHit<'_>> = query_catalog(
+            entries,
+            &query,
+            state.selected_category,
+            state.show_hidden != 0,
+        );
+        let total_pages = hits.len().div_ceil(ITEMS_PER_PAGE).max(1);
+        if state.page >= total_pages {
+            state.page = total_pages - 1;
+        }
+
+        // 3. Summary & pagination bar.
+        let summary_text = if entries.is_empty() && !catalog_indexed {
+            "Catalog not indexed yet — enter a world or click Refresh.".to_string()
+        } else if query.trim().is_empty() {
+            format!("{} items ({} total in catalog)", hits.len(), entries.len())
+        } else {
+            format!("{} matches for \"{}\"", hits.len(), query.trim())
+        };
+        let mut pager_ctx = PagerBarCtx {
+            summary: to_cstring(&summary_text),
+            page: &mut state.page,
+            total_pages,
+        };
+        (api.horizontal_begin)(
+            ui,
+            draw_pager_bar_cb,
+            (&mut pager_ctx as *mut PagerBarCtx<'_>) as *mut c_void,
+        );
+
+        if !state.status_text.is_empty() {
+            let status_c = to_cstring(&state.status_text);
+            let (r, g, b) = if state.status_is_error {
+                (238, 108, 108)
+            } else {
+                (116, 214, 146)
+            };
+            (api.colored_label)(ui, r, g, b, status_c.as_ptr());
+        }
+
+        (api.separator)(ui);
+
+        if hits.is_empty() {
+            let empty_msg = if entries.is_empty() {
+                c"No items indexed yet."
+            } else {
+                c"No matching items."
+            };
+            (api.colored_label)(ui, 142, 150, 168, empty_msg.as_ptr() as *const c_char);
+            return actions;
+        }
+
+        // 4. Visible page rendered as a 4-column grid of uniform item cards
+        //    (lazy icon resolution ONLY for visible cards).
+        let start = state.page * ITEMS_PER_PAGE;
+        let end = (start + ITEMS_PER_PAGE).min(hits.len());
+        for row_hits in hits[start..end].chunks(GRID_COLUMNS) {
+            let mut cells: [Option<ItemCardCtx>; GRID_COLUMNS] = [None, None, None, None];
+            for (col, hit) in row_hits.iter().enumerate() {
+                let entry = hit.entry;
+                let icon = icon_resolver(&entry.id);
+                let title = truncate_cell_text(&entry.display_name, MAX_CARD_TITLE_CHARS);
+                let subtitle =
+                    format_card_subtitle(entry.category, state.selected_category).map(to_cstring);
+                cells[col] = Some(ItemCardCtx {
+                    id: entry.id.clone(),
+                    icon,
+                    display_name: to_cstring(&title),
+                    subtitle,
+                    spawn_clicked: false,
+                });
+            }
+            let mut row_ctx = GridRowCtx { cells };
+            (api.columns)(
+                ui,
+                GRID_COLUMNS,
+                draw_grid_row_cb,
+                (&mut row_ctx as *mut GridRowCtx).cast::<c_void>(),
+            );
+            for card in row_ctx.cells.into_iter().flatten() {
+                if card.spawn_clicked {
+                    actions.spawn_ids.push(card.id);
+                }
             }
         }
-    }
 
-    actions
+        actions
+    }
 }

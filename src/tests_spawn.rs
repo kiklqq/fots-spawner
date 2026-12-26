@@ -1,8 +1,8 @@
 //! Spawn placement, save/load `InstantiatePrefab` fallback, and forced-visible catalog unit tests.
 
 use crate::catalog::{
-    build_catalog_entries, is_forced_visible_id, merge_catalog_entries, CatalogCache, CatalogEntry,
-    CatalogSource, ItemCategory, RawCatalogItem, CATALOG_SCHEMA_VERSION,
+    CATALOG_SCHEMA_VERSION, CatalogCache, CatalogEntry, CatalogSource, ItemCategory,
+    RawCatalogItem, build_catalog_entries, is_forced_visible_id, merge_catalog_entries,
 };
 use crate::rvas::{LiveItemTemplate, TemplateSource};
 use crate::spawn::{
