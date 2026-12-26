@@ -1,9 +1,8 @@
 //! Comprehensive offline unit test suite for `fots-spawner`.
 
 use crate::catalog::{
-    build_catalog_entries, classify_item, is_forced_visible_id, merge_catalog_entries,
-    CatalogCache, CatalogEntry, CatalogSource, CategorySignals, ItemCategory, RawCatalogItem,
-    CATALOG_SCHEMA_VERSION,
+    build_catalog_entries, classify_item, merge_catalog_entries, CatalogCache, CatalogEntry,
+    CatalogSource, CategorySignals, ItemCategory, RawCatalogItem, CATALOG_SCHEMA_VERSION,
 };
 use crate::icons::{
     fit_icon_dimensions, is_placeholder_icon_name, unity_outer_uv_to_dx11_uv,
@@ -12,11 +11,12 @@ use crate::icons::{
 };
 use crate::plugin::fots_plugin_info;
 use crate::rvas::{
-    normalize_prefab_id, LiveItemTemplate, TemplateSource, UnityRect, UnityVec4,
-    RVA_ACTOR_GET_CATEGORY_SPRITE, RVA_COMPONENT_GET_GAME_OBJECT,
+    normalize_prefab_id, TemplateSource, UnityRect, UnityVec4, RVA_ACTOR_GET_CATEGORY_SPRITE,
+    RVA_CHARACTER_GET_ITEMS_ON_OPERATOR, RVA_COMPONENT_GET_GAME_OBJECT,
     RVA_GAME_MANAGER_INSTANTIATE_ITEM, RVA_GAME_MANAGER_INSTANTIATE_ITEM_GO,
     RVA_GAME_MANAGER_INSTANTIATE_PREFAB, RVA_GAME_OBJECT_GET_SCENE, RVA_GAME_OBJECT_SET_ACTIVE,
-    RVA_ITEM_COPY, RVA_ITEM_DROP_AT, RVA_ITEM_GET_SPRITE, RVA_ITEM_IS_CHARACTER,
+    RVA_ITEM_COPY, RVA_ITEM_DROP_AT, RVA_ITEM_FITS_INSIDE, RVA_ITEM_GET_CONTENTS,
+    RVA_ITEM_GET_SPRITE, RVA_ITEM_IS_CHARACTER, RVA_ITEM_IS_CONTAINER, RVA_ITEM_SET_OWNER,
     RVA_OPERABLE_GET_SHORT_NAME, RVA_OPERABLE_GET_SPRITE, RVA_PERSISTENT_GET_PREFAB_NAME,
     RVA_RESOURCES_FIND_OBJECTS_OF_TYPE_ALL, RVA_RIGIDBODY_SET_ANGULAR_VELOCITY,
     RVA_RIGIDBODY_SET_COLLISION_DETECTION_MODE, RVA_RIGIDBODY_SET_IS_KINEMATIC,
@@ -26,8 +26,8 @@ use crate::rvas::{
 };
 use crate::search::query_catalog;
 use crate::spawn::{
-    canonical_item_lookup_key, compute_spawn_position, needs_canonical_prefab_stamp,
-    select_best_fallback_template, RIGIDBODY_COLLISION_CONTINUOUS, SPAWN_DROP_DIST_UP,
+    compute_spawn_position, format_spawn_status, should_attempt_inventory_placement,
+    SpawnPlacementOutcome, RIGIDBODY_COLLISION_CONTINUOUS, SPAWN_DROP_DIST_UP,
     SPAWN_FORWARD_DISTANCE, SPAWN_VERTICAL_OFFSET,
 };
 use crate::ui::{
@@ -68,6 +68,24 @@ fn verified_non_icf_rvas_match_re_specification() {
     const { assert!(!sdk_rvas::proto::item::COPY.icf_shared) };
     assert_eq!(RVA_ITEM_DROP_AT, 0x7E16C0);
     const { assert!(!sdk_rvas::proto::item::DROP_AT.icf_shared) };
+    assert_eq!(RVA_ITEM_GET_CONTENTS, 0x7E5740);
+    const { assert!(!sdk_rvas::proto::item::GET_CONTENTS.icf_shared) };
+    assert_eq!(RVA_ITEM_IS_CONTAINER, 0x7E8930);
+    const { assert!(!sdk_rvas::proto::item::IS_CONTAINER.icf_shared) };
+    assert_eq!(RVA_ITEM_FITS_INSIDE, 0x7E3FD0);
+    const { assert!(!sdk_rvas::proto::item::FITS_INSIDE.icf_shared) };
+    assert_eq!(RVA_ITEM_SET_OWNER, 0x7F16F0);
+    const { assert!(!sdk_rvas::proto::item::SET_OWNER.icf_shared) };
+    assert_eq!(RVA_CHARACTER_GET_ITEMS_ON_OPERATOR, 0x733120);
+    const { assert!(!sdk_rvas::proto::character::GET_ITEMS_ON_OPERATOR.icf_shared) };
+    assert_eq!(
+        fots_modloader_sdk::generated::offsets::proto::character::instance::OP_LEFT_HAND,
+        0xA60
+    );
+    assert_eq!(
+        fots_modloader_sdk::generated::offsets::proto::character::instance::OP_RIGHT_HAND,
+        0xA68
+    );
     assert_eq!(RVA_ITEM_IS_CHARACTER, 0x7E8800);
     const { assert!(!sdk_rvas::proto::item::IS_CHARACTER.icf_shared) };
     assert_eq!(RVA_PERSISTENT_GET_PREFAB_NAME, 0x8945C0);
@@ -437,9 +455,39 @@ fn unity_bottom_left_rect_converts_to_dx11_top_left_uv() {
 
 #[test]
 fn spawn_position_places_item_in_front_and_above_player() {
-    assert!((SPAWN_VERTICAL_OFFSET - 1.0).abs() < 1e-6);
-    assert!((SPAWN_DROP_DIST_UP - 0.0).abs() < 1e-6);
+    assert!((SPAWN_VERTICAL_OFFSET - 0.85).abs() < 1e-6);
+    assert!((SPAWN_DROP_DIST_UP - 0.15).abs() < 1e-6);
     assert_eq!(RIGIDBODY_COLLISION_CONTINUOUS, 1);
+    assert!(!should_attempt_inventory_placement(Some(
+        ItemCategory::Containers
+    )));
+    assert!(should_attempt_inventory_placement(Some(
+        ItemCategory::Restraints
+    )));
+    assert!(should_attempt_inventory_placement(Some(
+        ItemCategory::Clothing
+    )));
+    assert!(should_attempt_inventory_placement(None));
+    assert_eq!(
+        format_spawn_status("ballgag", SpawnPlacementOutcome::PocketOrBag),
+        "Spawned 'ballgag' into pocket/bag"
+    );
+    assert_eq!(
+        format_spawn_status("ballgag", SpawnPlacementOutcome::Inventory),
+        "Spawned 'ballgag' into inventory"
+    );
+    assert_eq!(
+        format_spawn_status("ballgag", SpawnPlacementOutcome::RightHand),
+        "Spawned 'ballgag' into right hand"
+    );
+    assert_eq!(
+        format_spawn_status("ballgag", SpawnPlacementOutcome::LeftHand),
+        "Spawned 'ballgag' into left hand"
+    );
+    assert_eq!(
+        format_spawn_status("locker", SpawnPlacementOutcome::WorldDrop),
+        "Spawned 'locker' in front of you"
+    );
 
     let pos = Vector3 {
         x: 10.0,
@@ -1024,153 +1072,4 @@ fn card_subtitle_shows_category_only_on_all_tab() {
         format_card_subtitle(ItemCategory::Keys, ItemCategory::Keys),
         None
     );
-}
-
-#[test]
-fn needs_canonical_prefab_stamp_detects_missing_and_clone_polluted_names() {
-    assert!(needs_canonical_prefab_stamp(None));
-    assert!(needs_canonical_prefab_stamp(Some("")));
-    assert!(needs_canonical_prefab_stamp(Some("   ")));
-    assert!(needs_canonical_prefab_stamp(Some("BodyHarness(Clone)")));
-    assert!(needs_canonical_prefab_stamp(Some("BodyHarness (Clone)")));
-    assert!(needs_canonical_prefab_stamp(Some("body_harness(clone)")));
-    assert!(!needs_canonical_prefab_stamp(Some("body_harness")));
-    assert!(!needs_canonical_prefab_stamp(Some("ballgag")));
-}
-
-#[test]
-fn forced_visible_devices_are_unhidden_in_build_merge_and_cache_load() {
-    assert!(is_forced_visible_id("zapper"));
-    assert!(is_forced_visible_id("ZAPPER"));
-    assert!(is_forced_visible_id("egg1"));
-    assert!(is_forced_visible_id("electro_nipple_clamps"));
-    assert!(!is_forced_visible_id("hair_hidden"));
-
-    let built = build_catalog_entries(vec![
-        RawCatalogItem {
-            id: "zapper".into(),
-            display_name: "Zapper".into(),
-            category: ItemCategory::Clothing,
-            displayed_on_screen: false,
-            source: CatalogSource::SceneInstance,
-            ..RawCatalogItem::default()
-        },
-        RawCatalogItem {
-            id: "hair_hidden".into(),
-            display_name: "Hidden hair".into(),
-            category: ItemCategory::Misc,
-            displayed_on_screen: false,
-            source: CatalogSource::SceneInstance,
-            ..RawCatalogItem::default()
-        },
-    ]);
-    assert!(
-        built
-            .iter()
-            .find(|e| e.id == "zapper")
-            .unwrap()
-            .displayed_on_screen
-    );
-    assert!(
-        !built
-            .iter()
-            .find(|e| e.id == "hair_hidden")
-            .unwrap()
-            .displayed_on_screen
-    );
-
-    // Existing persisted v3 catalog.json with zapper=false is normalized visible on load & merge.
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("fots_spawner_zapper_{stamp}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("catalog.json");
-    std::fs::write(
-        &path,
-        format!(
-            r#"{{"version":{CATALOG_SCHEMA_VERSION},"entries":[{{"id":"zapper","display_name":"Zapper","category":"Clothing","displayed_on_screen":false,"source":"SceneInstance"}},{{"id":"egg1","display_name":"Vibrating egg","category":"Clothing","displayed_on_screen":false,"source":"SceneInstance"}},{{"id":"hair_hidden","display_name":"Hidden hair","category":"Misc","displayed_on_screen":false,"source":"SceneInstance"}}]}}"#
-        ),
-    )
-    .unwrap();
-
-    let loaded = CatalogCache::load_from_path(&path).expect("load v3 cache");
-    assert!(
-        loaded
-            .entries
-            .iter()
-            .find(|e| e.id == "zapper")
-            .unwrap()
-            .displayed_on_screen
-    );
-    assert!(
-        loaded
-            .entries
-            .iter()
-            .find(|e| e.id == "egg1")
-            .unwrap()
-            .displayed_on_screen
-    );
-    assert!(
-        !loaded
-            .entries
-            .iter()
-            .find(|e| e.id == "hair_hidden")
-            .unwrap()
-            .displayed_on_screen
-    );
-
-    let merged = merge_catalog_entries(
-        vec![CatalogEntry {
-            id: "electro_nipple_clamps".into(),
-            display_name: "Electro nipple clamps".into(),
-            category: ItemCategory::Misc,
-            displayed_on_screen: false,
-            source: CatalogSource::SceneInstance,
-            lock_code: None,
-            key_code: None,
-            related_ids: Vec::new(),
-        }],
-        Vec::new(),
-    );
-    assert!(merged[0].displayed_on_screen);
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn instantiate_prefab_fallback_normalizes_and_prefers_prefab_over_scene_instance() {
-    assert_eq!(
-        canonical_item_lookup_key("BodyHarness(Clone)"),
-        "bodyharness"
-    );
-    assert_eq!(canonical_item_lookup_key("body_harness"), "bodyharness");
-
-    let templates = vec![
-        LiveItemTemplate {
-            id: "armbinder".into(),
-            item_ptr: 0x100,
-            go_ptr: 0x101,
-            source: TemplateSource::OwnedSceneInstance,
-        },
-        LiveItemTemplate {
-            id: "armbinder".into(),
-            item_ptr: 0x200,
-            go_ptr: 0x201,
-            source: TemplateSource::PrefabAsset,
-        },
-        LiveItemTemplate {
-            id: "body_harness".into(),
-            item_ptr: 0x300,
-            go_ptr: 0x301,
-            source: TemplateSource::LooseSceneInstance,
-        },
-    ];
-    let arm = select_best_fallback_template(&templates, "ARMBINDER (Clone)").unwrap();
-    assert_eq!(arm.item_ptr, 0x200);
-    assert_eq!(arm.source, TemplateSource::PrefabAsset);
-    let bh = select_best_fallback_template(&templates, "BodyHarness(Clone)").unwrap();
-    assert_eq!(bh.id, "body_harness");
-    assert!(select_best_fallback_template(&templates, "   ").is_none());
 }

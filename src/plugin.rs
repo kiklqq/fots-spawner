@@ -346,15 +346,21 @@ unsafe extern "C" fn cb_on_update(
         }
 
         for (id, tmpl) in spawn_batch {
-            let effective_tmpl = if tmpl.is_some() {
-                tmpl
-            } else {
-                runtime()
-                    .lock()
-                    .ok()
-                    .and_then(|rt| rt.live_templates.get(&id.to_ascii_lowercase()).cloned())
-            };
-            match spawn_item_in_front_of_player(&id, effective_tmpl.as_ref()) {
+            let (effective_tmpl, category) = runtime()
+                .lock()
+                .ok()
+                .map(|rt| {
+                    let key = id.to_ascii_lowercase();
+                    let t = tmpl.or_else(|| rt.live_templates.get(&key).cloned());
+                    let cat = rt
+                        .entries
+                        .iter()
+                        .find(|e| e.id.eq_ignore_ascii_case(&id))
+                        .map(|e| e.category);
+                    (t, cat)
+                })
+                .unwrap_or((None, None));
+            match spawn_item_in_front_of_player(&id, effective_tmpl.as_ref(), category) {
                 Ok(msg) => {
                     HOST_LOG.info(&msg);
                     let mut rt = runtime().lock().unwrap_or_else(|e| e.into_inner());

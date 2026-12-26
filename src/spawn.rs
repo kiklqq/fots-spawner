@@ -6,20 +6,25 @@
 //! Spawns the requested item cleanly in front of `localChar`, keeping `isPersistent = true` and
 //! ensuring the cloned `GameObject` is active even if the source item was stored in a container.
 
+use crate::catalog::ItemCategory;
 use crate::rvas::{
     discover_live_item_templates, find_repository_prefab, normalize_prefab_id,
     read_object_collection, read_string_field, LiveItemTemplate, TemplateSource,
-    METHOD_GAME_MANAGER_INSTANTIATE_ITEM, METHOD_GAME_MANAGER_INSTANTIATE_ITEM_GO,
-    METHOD_ITEM_COPY, METHOD_ITEM_DROP_AT, METHOD_RIGIDBODY_SET_ANGULAR_VELOCITY,
+    METHOD_CHARACTER_GET_ITEMS_ON_OPERATOR, METHOD_GAME_MANAGER_INSTANTIATE_ITEM,
+    METHOD_GAME_MANAGER_INSTANTIATE_ITEM_GO, METHOD_ITEM_COPY, METHOD_ITEM_DROP_AT,
+    METHOD_ITEM_FITS_INSIDE, METHOD_ITEM_GET_CONTENTS, METHOD_ITEM_IS_CONTAINER,
+    METHOD_ITEM_SET_OWNER, METHOD_RIGIDBODY_SET_ANGULAR_VELOCITY,
     METHOD_RIGIDBODY_SET_COLLISION_DETECTION_MODE, METHOD_RIGIDBODY_SET_IS_KINEMATIC,
     METHOD_RIGIDBODY_SET_USE_GRAVITY, METHOD_RIGIDBODY_SET_VELOCITY,
     RVA_GAME_MANAGER_INSTANTIATE_PREFAB,
 };
 use core::cell::Cell;
 use core::ffi::c_void;
+use core::mem::size_of;
 use fots_modloader_abi::HookApi;
 use fots_modloader_il2cpp::{
-    Il2CppApi, Il2CppObject, Il2CppString as RawIl2CppString, MethodInfo, Quaternion, Vector3,
+    Il2CppApi, Il2CppArrayHeader, Il2CppObject, Il2CppString as RawIl2CppString, MethodInfo,
+    Quaternion, Vector3,
 };
 use fots_modloader_sdk::generated::{offsets, types};
 use fots_modloader_sdk::il2cpp::{read_field, write_ref_field, write_value_field, Il2CppString};
@@ -30,18 +35,48 @@ use fots_modloader_sdk::unity::{
 };
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-/// Forward distance (meters) in front of `localChar` where spawned items are placed.
+/// Forward distance (meters) in front of `localChar` where world-fallback spawned items are placed.
 pub const SPAWN_FORWARD_DISTANCE: f32 = 0.9;
-/// Vertical lift (meters) above `localChar` root so spawned items hover cleanly at waist/chest height.
-pub const SPAWN_VERTICAL_OFFSET: f32 = 1.0;
-/// Extra vertical lift passed as `distance_up` to `Proto.Item::DropAt`.
-pub const SPAWN_DROP_DIST_UP: f32 = 0.0;
+/// Vertical lift (meters) above `localChar` root for world-fallback spawns so items clear the floor.
+pub const SPAWN_VERTICAL_OFFSET: f32 = 0.85;
+/// Extra vertical lift passed as `distance_up` to `Proto.Item::DropAt` on world fallback.
+pub const SPAWN_DROP_DIST_UP: f32 = 0.15;
 /// `UnityEngine.CollisionDetectionMode.Continuous = 1` to prevent thin items tunneling through floors.
 pub const RIGIDBODY_COLLISION_CONTINUOUS: i32 = 1;
 /// Offset of `GuidComponent.guid` (`private Guid guid`, verified `dump.cs`).
 const OFFSET_GUID_COMPONENT_GUID: usize = 0x18;
 /// Offset of `GuidComponent.serializedGuid` (`[SerializeField] private byte[]`, verified `dump.cs`).
 const OFFSET_GUID_COMPONENT_SERIALIZED_GUID: usize = 0x28;
+
+/// Final placement destination of a newly spawned item.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum SpawnPlacementOutcome {
+    PocketOrBag,
+    Inventory,
+    RightHand,
+    LeftHand,
+    WorldDrop,
+    DefaultTransform,
+}
+
+/// Returns `true` when an item of `category` should be placed directly into player pockets,
+/// inventory, or free hands instead of dropping into the world (skips huge `Containers` lockers).
+#[inline]
+pub const fn should_attempt_inventory_placement(category: Option<ItemCategory>) -> bool {
+    !matches!(category, Some(ItemCategory::Containers))
+}
+
+/// Format a concise user-facing Spawner UI status message for a spawn placement outcome.
+pub fn format_spawn_status(id: &str, outcome: SpawnPlacementOutcome) -> String {
+    match outcome {
+        SpawnPlacementOutcome::PocketOrBag => format!("Spawned '{id}' into pocket/bag"),
+        SpawnPlacementOutcome::Inventory => format!("Spawned '{id}' into inventory"),
+        SpawnPlacementOutcome::RightHand => format!("Spawned '{id}' into right hand"),
+        SpawnPlacementOutcome::LeftHand => format!("Spawned '{id}' into left hand"),
+        SpawnPlacementOutcome::WorldDrop => format!("Spawned '{id}' in front of you"),
+        SpawnPlacementOutcome::DefaultTransform => format!("Spawned '{id}' (default transform)"),
+    }
+}
 
 /// Returns `true` when `Persistent.prefabName` is missing, blank, or polluted with a Unity
 /// `"(Clone)"` suffix and should be stamped with the canonical spawner ID.
@@ -487,9 +522,161 @@ impl Drop for SpawnerCloneGuard {
     }
 }
 
-/// Switch all alive `UnityEngine.Rigidbody` components on `spawned` to `Continuous` collision
-/// detection and zero linear/angular velocities so thin items (e.g. `posturecollar`, `chaincollar`)
-/// cannot tunnel through thin ship deck colliders after spawning or dropping.
+/// Unbox a managed `System.Boolean` return object from `il2cpp_runtime_invoke`.
+#[inline]
+unsafe fn unbox_bool(boxed: *mut Il2CppObject) -> bool {
+    !boxed.is_null() && *((boxed as *const u8).add(size_of::<Il2CppObject>())) != 0
+}
+
+/// Allocate a 1-element managed `System.String[]` containing `text` for `Proto.Item::SetOwner`.
+unsafe fn build_single_string_array(text: &str) -> Option<*mut Il2CppObject> {
+    let api = Il2CppApi::get()?;
+    let managed = Il2CppString::new(text).ok()?;
+    let str_cls = (api.il2cpp_object_get_class)(managed.as_ptr() as *const Il2CppObject);
+    if str_cls.is_null() {
+        return None;
+    }
+    let arr = (api.il2cpp_array_new)(str_cls, 1);
+    if arr.is_null() {
+        return None;
+    }
+    let slot = (arr as *mut u8).add(size_of::<Il2CppArrayHeader>()) as *mut *mut c_void;
+    (api.il2cpp_gc_wbarrier_set_field)(arr, slot, managed.as_ptr() as *mut c_void);
+    Some(arr)
+}
+
+unsafe fn is_item_container(item: *mut Il2CppObject) -> bool {
+    METHOD_ITEM_IS_CONTAINER
+        .call0(item)
+        .map(|b| unbox_bool(b))
+        .unwrap_or(false)
+}
+
+unsafe fn item_fits_inside(item: *mut Il2CppObject, container: *mut Il2CppObject) -> bool {
+    let mut args = fots_modloader_sdk::il2cpp_args![container];
+    METHOD_ITEM_FITS_INSIDE
+        .invoke_instance(item, &mut args)
+        .map(|b| unbox_bool(b))
+        .unwrap_or(false)
+}
+
+unsafe fn is_hand_operator_empty(local_char: *mut Il2CppObject, op_offset: usize) -> bool {
+    let op: *mut Il2CppObject = read_field(local_char, op_offset);
+    if !is_unity_object_alive(op) {
+        return false;
+    }
+    let mut args = fots_modloader_sdk::il2cpp_args![op];
+    let Ok(list_obj) =
+        METHOD_CHARACTER_GET_ITEMS_ON_OPERATOR.invoke_instance(local_char, &mut args)
+    else {
+        return false;
+    };
+    if list_obj.is_null() {
+        return true;
+    }
+    read_object_collection(list_obj)
+        .into_iter()
+        .all(|item| !is_unity_object_alive(item))
+}
+
+unsafe fn try_set_item_owner(
+    item: *mut Il2CppObject,
+    owner: *mut Il2CppObject,
+    param: &str,
+) -> bool {
+    if !is_unity_object_alive(item) || !is_unity_object_alive(owner) {
+        return false;
+    }
+    let Some(param_arr) = build_single_string_array(param) else {
+        return false;
+    };
+    let mut level: i32 = 0;
+    let mut sort_type: i32 = 0;
+    let mut args = fots_modloader_sdk::il2cpp_args![owner, param_arr, &mut level, &mut sort_type];
+    let Ok(returned) = METHOD_ITEM_SET_OWNER.invoke_instance(item, &mut args) else {
+        return false;
+    };
+    let effective = if is_unity_object_alive(returned) {
+        returned
+    } else if is_unity_object_alive(item) {
+        item
+    } else {
+        return false;
+    };
+    let contained_in: *mut Il2CppObject =
+        read_field(effective, offsets::proto::item::instance::CONTAINED_IN);
+    contained_in == owner
+}
+
+/// Attempt to place `spawned` straight into `local_char`'s worn pockets/bags (`["store"]`),
+/// built-in inventory (`["store"]`), or free right/left hand (`["rhand"]` / `["lhand"]`).
+///
+/// Calling `Proto.Item::SetOwner` unsuppressed automatically triggers `multiplayer.dll`'s
+/// `ItemOwnerSync` hook so remote peers see the spawned item directly in inventory/hand.
+unsafe fn try_place_in_player_inventory(
+    spawned: *mut Il2CppObject,
+    local_char: *mut Il2CppObject,
+) -> Option<SpawnPlacementOutcome> {
+    if !is_unity_object_alive(spawned) || !is_unity_object_alive(local_char) {
+        return None;
+    }
+
+    // 1. Free worn pocket / bag / belt container (`["store"]`).
+    let mut recursive: u8 = 1;
+    let mut contents_args = fots_modloader_sdk::il2cpp_args![&mut recursive];
+    if let Ok(contents_obj) =
+        METHOD_ITEM_GET_CONTENTS.invoke_instance(local_char, &mut contents_args)
+    {
+        if !contents_obj.is_null() {
+            for container in read_object_collection(contents_obj) {
+                if !is_unity_object_alive(container)
+                    || container == local_char
+                    || container == spawned
+                {
+                    continue;
+                }
+                if is_item_container(container)
+                    && item_fits_inside(spawned, container)
+                    && try_set_item_owner(spawned, container, "store")
+                {
+                    return Some(SpawnPlacementOutcome::PocketOrBag);
+                }
+            }
+        }
+    }
+
+    // 2. Player's built-in `"store"` inventory when `FitsInside(local_char)` succeeds.
+    if item_fits_inside(spawned, local_char) && try_set_item_owner(spawned, local_char, "store") {
+        return Some(SpawnPlacementOutcome::Inventory);
+    }
+
+    // 3. Free Right Hand (`["rhand"]`) -> Free Left Hand (`["lhand"]`).
+    if is_hand_operator_empty(
+        local_char,
+        offsets::proto::character::instance::OP_RIGHT_HAND,
+    ) && try_set_item_owner(spawned, local_char, "rhand")
+    {
+        return Some(SpawnPlacementOutcome::RightHand);
+    }
+    if is_hand_operator_empty(
+        local_char,
+        offsets::proto::character::instance::OP_LEFT_HAND,
+    ) && try_set_item_owner(spawned, local_char, "lhand")
+    {
+        return Some(SpawnPlacementOutcome::LeftHand);
+    }
+
+    // 4. Direct built-in `"store"` fallback (items like keys stored directly on Character).
+    if try_set_item_owner(spawned, local_char, "store") {
+        return Some(SpawnPlacementOutcome::Inventory);
+    }
+
+    None
+}
+
+/// Configure all alive `UnityEngine.Rigidbody` components on a world-dropped spawned item with
+/// `Continuous` collision detection, zero initial velocity, and normal physics (`isKinematic=false`,
+/// `useGravity=true`) so fallback world spawns settle cleanly without tunneling or hovering frozen.
 unsafe fn stabilize_spawned_rigidbodies(spawned: *mut Il2CppObject) {
     if !is_unity_object_alive(spawned) {
         return;
@@ -525,6 +712,14 @@ unsafe fn stabilize_spawned_rigidbodies(spawned: *mut Il2CppObject) {
     }
 
     for rb in rbs {
+        let mut is_kinematic = false;
+        let mut kin_args = fots_modloader_sdk::il2cpp_args![&mut is_kinematic];
+        let _ = METHOD_RIGIDBODY_SET_IS_KINEMATIC.invoke_instance(rb, &mut kin_args);
+
+        let mut use_gravity = true;
+        let mut grav_args = fots_modloader_sdk::il2cpp_args![&mut use_gravity];
+        let _ = METHOD_RIGIDBODY_SET_USE_GRAVITY.invoke_instance(rb, &mut grav_args);
+
         let mut mode: i32 = RIGIDBODY_COLLISION_CONTINUOUS;
         let mut mode_args = fots_modloader_sdk::il2cpp_args![&mut mode];
         let _ = METHOD_RIGIDBODY_SET_COLLISION_DETECTION_MODE.invoke_instance(rb, &mut mode_args);
@@ -536,18 +731,10 @@ unsafe fn stabilize_spawned_rigidbodies(spawned: *mut Il2CppObject) {
         let mut zero_ang = Vector3::default();
         let mut ang_args = fots_modloader_sdk::il2cpp_args![&mut zero_ang];
         let _ = METHOD_RIGIDBODY_SET_ANGULAR_VELOCITY.invoke_instance(rb, &mut ang_args);
-
-        let mut use_gravity = false;
-        let mut grav_args = fots_modloader_sdk::il2cpp_args![&mut use_gravity];
-        let _ = METHOD_RIGIDBODY_SET_USE_GRAVITY.invoke_instance(rb, &mut grav_args);
-
-        let mut is_kinematic = true;
-        let mut kin_args = fots_modloader_sdk::il2cpp_args![&mut is_kinematic];
-        let _ = METHOD_RIGIDBODY_SET_IS_KINEMATIC.invoke_instance(rb, &mut kin_args);
     }
 }
 
-/// Compute the world spawn position `local_pos + normalized(local_forward) * 0.9 + (0, 1.0, 0)`.
+/// Compute the world spawn position `local_pos + normalized(local_forward) * 0.9 + (0, 0.85, 0)`.
 pub fn compute_spawn_position(local_pos: Vector3, local_forward: Vector3) -> Vector3 {
     let len_sq = local_forward.x * local_forward.x
         + local_forward.y * local_forward.y
@@ -575,14 +762,16 @@ pub fn compute_spawn_position(local_pos: Vector3, local_forward: Vector3) -> Vec
 }
 
 /// Instantiate `prefab_id` on the Unity main thread using the best available spawn path
-/// (`Repository` string lookup, pure prefab `InstantiateItem(GameObject)`, or scene `Item::Copy(false)`)
-/// and position it cleanly in front of `localChar`.
+/// (`Repository` string lookup, pure prefab `InstantiateItem(GameObject)`, or scene `Item::Copy(false)`),
+/// placing it directly into the player's pocket/bag, inventory, or free hand (falling back to
+/// `Item::DropAt` in front of `localChar` with normal physics when full or for large `Containers`).
 ///
 /// # Safety
 /// Must be called on the Unity main thread after `il2cpp_init`.
 pub unsafe fn spawn_item_in_front_of_player(
     prefab_id: &str,
     live_template: Option<&LiveItemTemplate>,
+    category: Option<ItemCategory>,
 ) -> Result<String, String> {
     let id = prefab_id.trim();
     let clean_id = normalize_prefab_id(id);
@@ -664,9 +853,17 @@ pub unsafe fn spawn_item_in_front_of_player(
         normalize_non_repo_spawned_item(spawned, &clean_id);
     }
 
+    let local_char_opt = read_local_character();
+    if should_attempt_inventory_placement(category) {
+        if let Some(local_char) = local_char_opt {
+            if let Some(outcome) = try_place_in_player_inventory(spawned, local_char) {
+                return Ok(format_spawn_status(id, outcome));
+            }
+        }
+    }
+
     let mut positioned = false;
-    let mut final_target_pos: Option<Vector3> = None;
-    if let Some(local_char) = read_local_character() {
+    if let Some(local_char) = local_char_opt {
         if let Some(char_tf) = Component::transform(local_char) {
             if let Some(local_pos) = Transform::position(char_tf) {
                 let local_fwd = Transform::forward(char_tf).unwrap_or(Vector3 {
@@ -675,7 +872,6 @@ pub unsafe fn spawn_item_in_front_of_player(
                     z: 1.0,
                 });
                 let target_pos = compute_spawn_position(local_pos, local_fwd);
-                final_target_pos = Some(target_pos);
                 if let Some(item_tf) = Component::transform(spawned) {
                     if Transform::set_position(item_tf, target_pos).is_ok() {
                         positioned = true;
@@ -702,17 +898,11 @@ pub unsafe fn spawn_item_in_front_of_player(
     }
 
     stabilize_spawned_rigidbodies(spawned);
-    if let Some(target_pos) = final_target_pos {
-        if let Some(item_tf) = Component::transform(spawned) {
-            if Transform::set_position(item_tf, target_pos).is_ok() {
-                positioned = true;
-            }
-        }
-    }
 
-    if positioned {
-        Ok(format!("Spawned '{id}'"))
+    let outcome = if positioned {
+        SpawnPlacementOutcome::WorldDrop
     } else {
-        Ok(format!("Spawned '{id}' (default transform)"))
-    }
+        SpawnPlacementOutcome::DefaultTransform
+    };
+    Ok(format_spawn_status(id, outcome))
 }

@@ -19,7 +19,13 @@ pub const RVA_GAME_MANAGER_INSTANTIATE_PREFAB: usize =
     rvas::proto::game_manager::INSTANTIATE_PREFAB.rva;
 pub const RVA_ITEM_COPY: usize = rvas::proto::item::COPY.rva;
 pub const RVA_ITEM_DROP_AT: usize = rvas::proto::item::DROP_AT.rva;
+pub const RVA_ITEM_GET_CONTENTS: usize = rvas::proto::item::GET_CONTENTS.rva;
+pub const RVA_ITEM_IS_CONTAINER: usize = rvas::proto::item::IS_CONTAINER.rva;
+pub const RVA_ITEM_FITS_INSIDE: usize = rvas::proto::item::FITS_INSIDE.rva;
+pub const RVA_ITEM_SET_OWNER: usize = rvas::proto::item::SET_OWNER.rva;
 pub const RVA_ITEM_IS_CHARACTER: usize = rvas::proto::item::IS_CHARACTER.rva;
+pub const RVA_CHARACTER_GET_ITEMS_ON_OPERATOR: usize =
+    rvas::proto::character::GET_ITEMS_ON_OPERATOR.rva;
 pub const RVA_PERSISTENT_GET_PREFAB_NAME: usize = rvas::proto::persistent::GET_PREFAB_NAME.rva;
 pub const RVA_OPERABLE_GET_SHORT_NAME: usize = rvas::proto::operable::GET_SHORT_NAME.rva;
 pub const RVA_ITEM_GET_SPRITE: usize = rvas::proto::item::GET_SPRITE.rva;
@@ -129,6 +135,41 @@ pub static METHOD_ITEM_DROP_AT: CachedRvaMethod = CachedRvaMethod::new(
     3,
     RVA_ITEM_DROP_AT,
     "Proto.Item::DropAt(Vector3,Quaternion,float)",
+);
+pub static METHOD_ITEM_GET_CONTENTS: CachedRvaMethod = CachedRvaMethod::new(
+    types::proto::ITEM,
+    b"GetContents\0",
+    1,
+    RVA_ITEM_GET_CONTENTS,
+    "Proto.Item::GetContents(bool)",
+);
+pub static METHOD_ITEM_IS_CONTAINER: CachedRvaMethod = CachedRvaMethod::new(
+    types::proto::ITEM,
+    b"IsContainer\0",
+    0,
+    RVA_ITEM_IS_CONTAINER,
+    "Proto.Item::IsContainer()",
+);
+pub static METHOD_ITEM_FITS_INSIDE: CachedRvaMethod = CachedRvaMethod::new(
+    types::proto::ITEM,
+    b"FitsInside\0",
+    1,
+    RVA_ITEM_FITS_INSIDE,
+    "Proto.Item::FitsInside(Item)",
+);
+pub static METHOD_ITEM_SET_OWNER: CachedRvaMethod = CachedRvaMethod::new(
+    types::proto::ITEM,
+    b"SetOwner\0",
+    4,
+    RVA_ITEM_SET_OWNER,
+    "Proto.Item::SetOwner(Item,string[],int,Criterion)",
+);
+pub static METHOD_CHARACTER_GET_ITEMS_ON_OPERATOR: CachedRvaMethod = CachedRvaMethod::new(
+    types::proto::CHARACTER,
+    b"GetItemsOnOperator\0",
+    1,
+    RVA_CHARACTER_GET_ITEMS_ON_OPERATOR,
+    "Proto.Character::GetItemsOnOperator(Operator)",
 );
 pub static METHOD_PERSISTENT_GET_PREFAB_NAME: CachedRvaMethod = CachedRvaMethod::new(
     types::proto::PERSISTENT,

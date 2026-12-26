@@ -17,5 +17,7 @@ pub mod unity_ops;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_spawn;
 
 pub use plugin::{fots_plugin_info, fots_plugin_init, fots_plugin_shutdown};
