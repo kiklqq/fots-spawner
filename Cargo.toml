@@ -1,0 +1,19 @@
+[package]
+name = "fots-spawner"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+authors = ["kiklqq"]
+description = "In-game item spawner overlay mod for Flight of the Swallow"
+repository = "https://github.com/kiklqq/fots-spawner"
+
+[lib]
+name = "spawner"
+crate-type = ["cdylib"]
+
+[dependencies]
+fots-modloader-abi = { git = "https://github.com/kiklqq/fots-modloader" }
+fots-modloader-sdk = { git = "https://github.com/kiklqq/fots-modloader" }
+fots-modloader-il2cpp = { git = "https://github.com/kiklqq/fots-modloader" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
