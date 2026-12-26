@@ -12,21 +12,23 @@ use crate::icons::{
 };
 use crate::plugin::fots_plugin_info;
 use crate::rvas::{
-    normalize_prefab_id, TemplateSource, UnityRect, UnityVec4, RVA_ACTOR_GET_CATEGORY_SPRITE,
-    RVA_COMPONENT_GET_GAME_OBJECT, RVA_GAME_MANAGER_INSTANTIATE_ITEM,
-    RVA_GAME_MANAGER_INSTANTIATE_ITEM_GO, RVA_GAME_OBJECT_GET_SCENE, RVA_GAME_OBJECT_SET_ACTIVE,
+    normalize_prefab_id, LiveItemTemplate, TemplateSource, UnityRect, UnityVec4,
+    RVA_ACTOR_GET_CATEGORY_SPRITE, RVA_COMPONENT_GET_GAME_OBJECT,
+    RVA_GAME_MANAGER_INSTANTIATE_ITEM, RVA_GAME_MANAGER_INSTANTIATE_ITEM_GO,
+    RVA_GAME_MANAGER_INSTANTIATE_PREFAB, RVA_GAME_OBJECT_GET_SCENE, RVA_GAME_OBJECT_SET_ACTIVE,
     RVA_ITEM_COPY, RVA_ITEM_DROP_AT, RVA_ITEM_GET_SPRITE, RVA_ITEM_IS_CHARACTER,
     RVA_OPERABLE_GET_SHORT_NAME, RVA_OPERABLE_GET_SPRITE, RVA_PERSISTENT_GET_PREFAB_NAME,
     RVA_RESOURCES_FIND_OBJECTS_OF_TYPE_ALL, RVA_RIGIDBODY_SET_ANGULAR_VELOCITY,
-    RVA_RIGIDBODY_SET_COLLISION_DETECTION_MODE, RVA_RIGIDBODY_SET_VELOCITY,
-    RVA_SPRITE_GET_OUTER_UVS, RVA_SPRITE_GET_RECT, RVA_SPRITE_GET_TEXTURE,
-    RVA_SPRITE_GET_TEXTURE_RECT, RVA_SPRITE_GET_TEXTURE_RECT_INTERNAL, RVA_TEXTURE_GET_HEIGHT,
-    RVA_TEXTURE_GET_WIDTH,
+    RVA_RIGIDBODY_SET_COLLISION_DETECTION_MODE, RVA_RIGIDBODY_SET_IS_KINEMATIC,
+    RVA_RIGIDBODY_SET_USE_GRAVITY, RVA_RIGIDBODY_SET_VELOCITY, RVA_SPRITE_GET_OUTER_UVS,
+    RVA_SPRITE_GET_RECT, RVA_SPRITE_GET_TEXTURE, RVA_SPRITE_GET_TEXTURE_RECT,
+    RVA_SPRITE_GET_TEXTURE_RECT_INTERNAL, RVA_TEXTURE_GET_HEIGHT, RVA_TEXTURE_GET_WIDTH,
 };
 use crate::search::query_catalog;
 use crate::spawn::{
-    compute_spawn_position, needs_canonical_prefab_stamp, RIGIDBODY_COLLISION_CONTINUOUS,
-    SPAWN_DROP_DIST_UP, SPAWN_FORWARD_DISTANCE, SPAWN_VERTICAL_OFFSET,
+    canonical_item_lookup_key, compute_spawn_position, needs_canonical_prefab_stamp,
+    select_best_fallback_template, RIGIDBODY_COLLISION_CONTINUOUS, SPAWN_DROP_DIST_UP,
+    SPAWN_FORWARD_DISTANCE, SPAWN_VERTICAL_OFFSET,
 };
 use crate::ui::{
     draw_spawner_tab_inner, format_card_subtitle, truncate_cell_text, SpawnerUiState, GRID_COLUMNS,
@@ -60,6 +62,8 @@ fn verified_non_icf_rvas_match_re_specification() {
     const { assert!(!sdk_rvas::proto::game_manager::INSTANTIATE_ITEM_A2.icf_shared) };
     assert_eq!(RVA_GAME_MANAGER_INSTANTIATE_ITEM_GO, 0x83DF70);
     const { assert!(!sdk_rvas::proto::game_manager::INSTANTIATE_ITEM_A2_2.icf_shared) };
+    assert_eq!(RVA_GAME_MANAGER_INSTANTIATE_PREFAB, 0x83E070);
+    const { assert!(!sdk_rvas::proto::game_manager::INSTANTIATE_PREFAB.icf_shared) };
     assert_eq!(RVA_ITEM_COPY, 0x7E0FD0);
     const { assert!(!sdk_rvas::proto::item::COPY.icf_shared) };
     assert_eq!(RVA_ITEM_DROP_AT, 0x7E16C0);
@@ -94,6 +98,10 @@ fn verified_non_icf_rvas_match_re_specification() {
     const {
         assert!(!sdk_rvas::unity_engine::rigidbody::SET_COLLISION_DETECTION_MODE.icf_shared);
     }
+    assert_eq!(RVA_RIGIDBODY_SET_IS_KINEMATIC, 0x2B9EAD0);
+    const { assert!(!sdk_rvas::unity_engine::rigidbody::SET_IS_KINEMATIC.icf_shared) };
+    assert_eq!(RVA_RIGIDBODY_SET_USE_GRAVITY, 0x2B9ED90);
+    const { assert!(!sdk_rvas::unity_engine::rigidbody::SET_USE_GRAVITY.icf_shared) };
     assert_eq!(RVA_RIGIDBODY_SET_VELOCITY, 0x2B9EE30);
     const { assert!(!sdk_rvas::unity_engine::rigidbody::SET_VELOCITY.icf_shared) };
     assert_eq!(RVA_RIGIDBODY_SET_ANGULAR_VELOCITY, 0x2B9E790);
@@ -429,8 +437,8 @@ fn unity_bottom_left_rect_converts_to_dx11_top_left_uv() {
 
 #[test]
 fn spawn_position_places_item_in_front_and_above_player() {
-    assert!((SPAWN_VERTICAL_OFFSET - 0.85).abs() < 1e-6);
-    assert!((SPAWN_DROP_DIST_UP - 0.15).abs() < 1e-6);
+    assert!((SPAWN_VERTICAL_OFFSET - 1.0).abs() < 1e-6);
+    assert!((SPAWN_DROP_DIST_UP - 0.0).abs() < 1e-6);
     assert_eq!(RIGIDBODY_COLLISION_CONTINUOUS, 1);
 
     let pos = Vector3 {
@@ -1129,4 +1137,40 @@ fn forced_visible_devices_are_unhidden_in_build_merge_and_cache_load() {
     assert!(merged[0].displayed_on_screen);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn instantiate_prefab_fallback_normalizes_and_prefers_prefab_over_scene_instance() {
+    assert_eq!(
+        canonical_item_lookup_key("BodyHarness(Clone)"),
+        "bodyharness"
+    );
+    assert_eq!(canonical_item_lookup_key("body_harness"), "bodyharness");
+
+    let templates = vec![
+        LiveItemTemplate {
+            id: "armbinder".into(),
+            item_ptr: 0x100,
+            go_ptr: 0x101,
+            source: TemplateSource::OwnedSceneInstance,
+        },
+        LiveItemTemplate {
+            id: "armbinder".into(),
+            item_ptr: 0x200,
+            go_ptr: 0x201,
+            source: TemplateSource::PrefabAsset,
+        },
+        LiveItemTemplate {
+            id: "body_harness".into(),
+            item_ptr: 0x300,
+            go_ptr: 0x301,
+            source: TemplateSource::LooseSceneInstance,
+        },
+    ];
+    let arm = select_best_fallback_template(&templates, "ARMBINDER (Clone)").unwrap();
+    assert_eq!(arm.item_ptr, 0x200);
+    assert_eq!(arm.source, TemplateSource::PrefabAsset);
+    let bh = select_best_fallback_template(&templates, "BodyHarness(Clone)").unwrap();
+    assert_eq!(bh.id, "body_harness");
+    assert!(select_best_fallback_template(&templates, "   ").is_none());
 }

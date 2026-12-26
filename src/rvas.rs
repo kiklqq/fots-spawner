@@ -15,6 +15,8 @@ pub const RVA_GAME_MANAGER_INSTANTIATE_ITEM: usize =
     rvas::proto::game_manager::INSTANTIATE_ITEM_A2.rva;
 pub const RVA_GAME_MANAGER_INSTANTIATE_ITEM_GO: usize =
     rvas::proto::game_manager::INSTANTIATE_ITEM_A2_2.rva;
+pub const RVA_GAME_MANAGER_INSTANTIATE_PREFAB: usize =
+    rvas::proto::game_manager::INSTANTIATE_PREFAB.rva;
 pub const RVA_ITEM_COPY: usize = rvas::proto::item::COPY.rva;
 pub const RVA_ITEM_DROP_AT: usize = rvas::proto::item::DROP_AT.rva;
 pub const RVA_ITEM_IS_CHARACTER: usize = rvas::proto::item::IS_CHARACTER.rva;
@@ -37,6 +39,9 @@ pub const RVA_TRANSFORM_GET_FORWARD: usize = rvas::unity_engine::transform::GET_
 pub const RVA_TRANSFORM_SET_POSITION: usize = rvas::unity_engine::transform::SET_POSITION.rva;
 pub const RVA_RIGIDBODY_SET_COLLISION_DETECTION_MODE: usize =
     rvas::unity_engine::rigidbody::SET_COLLISION_DETECTION_MODE.rva;
+pub const RVA_RIGIDBODY_SET_IS_KINEMATIC: usize =
+    rvas::unity_engine::rigidbody::SET_IS_KINEMATIC.rva;
+pub const RVA_RIGIDBODY_SET_USE_GRAVITY: usize = rvas::unity_engine::rigidbody::SET_USE_GRAVITY.rva;
 pub const RVA_RIGIDBODY_SET_VELOCITY: usize = rvas::unity_engine::rigidbody::SET_VELOCITY.rva;
 pub const RVA_RIGIDBODY_SET_ANGULAR_VELOCITY: usize =
     rvas::unity_engine::rigidbody::SET_ANGULAR_VELOCITY.rva;
@@ -166,6 +171,20 @@ pub static METHOD_RIGIDBODY_SET_COLLISION_DETECTION_MODE: CachedRvaMethod = Cach
     1,
     RVA_RIGIDBODY_SET_COLLISION_DETECTION_MODE,
     "UnityEngine.Rigidbody::set_collisionDetectionMode(CollisionDetectionMode)",
+);
+pub static METHOD_RIGIDBODY_SET_IS_KINEMATIC: CachedRvaMethod = CachedRvaMethod::new(
+    types::unity_engine::RIGIDBODY,
+    b"set_isKinematic\0",
+    1,
+    RVA_RIGIDBODY_SET_IS_KINEMATIC,
+    "UnityEngine.Rigidbody::set_isKinematic(bool)",
+);
+pub static METHOD_RIGIDBODY_SET_USE_GRAVITY: CachedRvaMethod = CachedRvaMethod::new(
+    types::unity_engine::RIGIDBODY,
+    b"set_useGravity\0",
+    1,
+    RVA_RIGIDBODY_SET_USE_GRAVITY,
+    "UnityEngine.Rigidbody::set_useGravity(bool)",
 );
 pub static METHOD_RIGIDBODY_SET_VELOCITY: CachedRvaMethod = CachedRvaMethod::new(
     types::unity_engine::RIGIDBODY,

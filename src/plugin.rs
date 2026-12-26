@@ -3,7 +3,9 @@
 use crate::catalog::{merge_catalog_entries, scan_full_item_catalog, CatalogCache, CatalogEntry};
 use crate::icons::{resolve_item_icon_live, IconCache, MAX_RESOLVES_PER_FRAME};
 use crate::rvas::LiveItemTemplate;
-use crate::spawn::spawn_item_in_front_of_player;
+use crate::spawn::{
+    install_instantiate_prefab_hook, remove_instantiate_prefab_hook, spawn_item_in_front_of_player,
+};
 use crate::ui::{draw_spawner_tab_inner, SpawnerUiState};
 use core::ffi::{c_char, c_void};
 use core::mem::size_of;
@@ -109,6 +111,18 @@ pub unsafe extern "C" fn fots_plugin_init(host: *const HostApi) -> i32 {
                 PLUGIN_INITIALIZED.store(false, Ordering::Release);
                 return -2;
             }
+            match install_instantiate_prefab_hook(host_ref.hooks) {
+                Ok(handle) => {
+                    HOST_LOG.info(format!(
+                        "hooked GameManager::InstantiatePrefab (0x83E070, handle={handle}) for non-repo save/load persistence"
+                    ));
+                }
+                Err(err) => {
+                    HOST_LOG.warn(format!(
+                        "failed to install InstantiatePrefab save/load fallback hook: {err}"
+                    ));
+                }
+            }
         } else {
             HOST_LOG.warn(
                 "GameAssembly.dll base is 0 during fots_plugin_init; deferring IL2CPP access",
@@ -171,6 +185,10 @@ pub unsafe extern "C" fn fots_plugin_init(host: *const HostApi) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn fots_plugin_shutdown() {
     guard_ffi("spawner_plugin_shutdown", (), || {
+        let host_ptr = HOST_API.load(Ordering::Acquire);
+        if !host_ptr.is_null() {
+            remove_instantiate_prefab_hook((*host_ptr).hooks);
+        }
         clear_runtime_live_state();
         HOST_LOG.detach();
         HOST_API.store(core::ptr::null_mut(), Ordering::Release);
