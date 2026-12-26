@@ -1,4 +1,4 @@
-//! `fots-modloader-abi` plugin lifecycle integration (`Mods\spawner.dll`, `load_order = 20`, tab `"Spawner"`).
+//! `fots-abi` plugin lifecycle integration (`Mods\spawner.dll`, `load_order = 20`, tab `"Spawner"`).
 
 use crate::catalog::{merge_catalog_entries, scan_full_item_catalog, CatalogCache, CatalogEntry};
 use crate::icons::{resolve_item_icon_live, IconCache, MAX_RESOLVES_PER_FRAME};
@@ -66,16 +66,16 @@ fn set_host_shared_flag(key_c: &[u8], value: u8) {
     }
 }
 
-/// Return static `fots-modloader-abi` metadata for `fots-modloader`.
+/// Return static `fots-abi` metadata for `fots-loader`.
 #[no_mangle]
 pub extern "C" fn fots_plugin_info() -> *const PluginInfo {
     &PLUGIN_INFO as *const PluginInfo
 }
 
-/// Runtime initialization invoked by `fots-modloader` once `GameAssembly.dll` is verified.
+/// Runtime initialization invoked by `fots-loader` once `GameAssembly.dll` is verified.
 ///
 /// # Safety
-/// `host` must point to a valid `fots-modloader` [`HostApi`] table that outlives the plugin.
+/// `host` must point to a valid `fots-loader` [`HostApi`] table that outlives the plugin.
 #[no_mangle]
 pub unsafe extern "C" fn fots_plugin_init(host: *const HostApi) -> i32 {
     guard_ffi("spawner_plugin_init", -1, || {
@@ -164,7 +164,7 @@ pub unsafe extern "C" fn fots_plugin_init(host: *const HostApi) -> i32 {
     })
 }
 
-/// Clean plugin shutdown invoked by `fots-modloader` (idempotent).
+/// Clean plugin shutdown invoked by `fots-loader` (idempotent).
 ///
 /// # Safety
 /// Safe to invoke during process teardown or plugin unload.

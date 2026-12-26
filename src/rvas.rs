@@ -35,6 +35,11 @@ pub const RVA_OBJECT_GET_NAME: usize = rvas::unity_engine::object::GET_NAME_A1.r
 pub const RVA_TRANSFORM_GET_POSITION: usize = rvas::unity_engine::transform::GET_POSITION.rva;
 pub const RVA_TRANSFORM_GET_FORWARD: usize = rvas::unity_engine::transform::GET_FORWARD.rva;
 pub const RVA_TRANSFORM_SET_POSITION: usize = rvas::unity_engine::transform::SET_POSITION.rva;
+pub const RVA_RIGIDBODY_SET_COLLISION_DETECTION_MODE: usize =
+    rvas::unity_engine::rigidbody::SET_COLLISION_DETECTION_MODE.rva;
+pub const RVA_RIGIDBODY_SET_VELOCITY: usize = rvas::unity_engine::rigidbody::SET_VELOCITY.rva;
+pub const RVA_RIGIDBODY_SET_ANGULAR_VELOCITY: usize =
+    rvas::unity_engine::rigidbody::SET_ANGULAR_VELOCITY.rva;
 /// Verified `UnityEngine.Resources::FindObjectsOfTypeAll(Type)` (`dump.cs` TypeDefIndex 9951).
 pub const RVA_RESOURCES_FIND_OBJECTS_OF_TYPE_ALL: usize = 0x2B2B1A0;
 
@@ -154,4 +159,25 @@ pub static METHOD_ACTOR_GET_CATEGORY_SPRITE: CachedRvaMethod = CachedRvaMethod::
     0,
     RVA_ACTOR_GET_CATEGORY_SPRITE,
     "Proto.Actor::GetCategorySprite",
+);
+pub static METHOD_RIGIDBODY_SET_COLLISION_DETECTION_MODE: CachedRvaMethod = CachedRvaMethod::new(
+    types::unity_engine::RIGIDBODY,
+    b"set_collisionDetectionMode\0",
+    1,
+    RVA_RIGIDBODY_SET_COLLISION_DETECTION_MODE,
+    "UnityEngine.Rigidbody::set_collisionDetectionMode(CollisionDetectionMode)",
+);
+pub static METHOD_RIGIDBODY_SET_VELOCITY: CachedRvaMethod = CachedRvaMethod::new(
+    types::unity_engine::RIGIDBODY,
+    b"set_velocity\0",
+    1,
+    RVA_RIGIDBODY_SET_VELOCITY,
+    "UnityEngine.Rigidbody::set_velocity(Vector3)",
+);
+pub static METHOD_RIGIDBODY_SET_ANGULAR_VELOCITY: CachedRvaMethod = CachedRvaMethod::new(
+    types::unity_engine::RIGIDBODY,
+    b"set_angularVelocity\0",
+    1,
+    RVA_RIGIDBODY_SET_ANGULAR_VELOCITY,
+    "UnityEngine.Rigidbody::set_angularVelocity(Vector3)",
 );

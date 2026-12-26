@@ -1,8 +1,9 @@
 //! Comprehensive offline unit test suite for `fots-spawner`.
 
 use crate::catalog::{
-    build_catalog_entries, classify_item, merge_catalog_entries, CatalogCache, CatalogEntry,
-    CatalogSource, CategorySignals, ItemCategory, RawCatalogItem, CATALOG_SCHEMA_VERSION,
+    build_catalog_entries, classify_item, is_forced_visible_id, merge_catalog_entries,
+    CatalogCache, CatalogEntry, CatalogSource, CategorySignals, ItemCategory, RawCatalogItem,
+    CATALOG_SCHEMA_VERSION,
 };
 use crate::icons::{
     fit_icon_dimensions, is_placeholder_icon_name, unity_outer_uv_to_dx11_uv,
@@ -16,14 +17,16 @@ use crate::rvas::{
     RVA_GAME_MANAGER_INSTANTIATE_ITEM_GO, RVA_GAME_OBJECT_GET_SCENE, RVA_GAME_OBJECT_SET_ACTIVE,
     RVA_ITEM_COPY, RVA_ITEM_DROP_AT, RVA_ITEM_GET_SPRITE, RVA_ITEM_IS_CHARACTER,
     RVA_OPERABLE_GET_SHORT_NAME, RVA_OPERABLE_GET_SPRITE, RVA_PERSISTENT_GET_PREFAB_NAME,
-    RVA_RESOURCES_FIND_OBJECTS_OF_TYPE_ALL, RVA_SPRITE_GET_OUTER_UVS, RVA_SPRITE_GET_RECT,
-    RVA_SPRITE_GET_TEXTURE, RVA_SPRITE_GET_TEXTURE_RECT, RVA_SPRITE_GET_TEXTURE_RECT_INTERNAL,
-    RVA_TEXTURE_GET_HEIGHT, RVA_TEXTURE_GET_WIDTH,
+    RVA_RESOURCES_FIND_OBJECTS_OF_TYPE_ALL, RVA_RIGIDBODY_SET_ANGULAR_VELOCITY,
+    RVA_RIGIDBODY_SET_COLLISION_DETECTION_MODE, RVA_RIGIDBODY_SET_VELOCITY,
+    RVA_SPRITE_GET_OUTER_UVS, RVA_SPRITE_GET_RECT, RVA_SPRITE_GET_TEXTURE,
+    RVA_SPRITE_GET_TEXTURE_RECT, RVA_SPRITE_GET_TEXTURE_RECT_INTERNAL, RVA_TEXTURE_GET_HEIGHT,
+    RVA_TEXTURE_GET_WIDTH,
 };
 use crate::search::query_catalog;
 use crate::spawn::{
-    compute_spawn_position, needs_canonical_prefab_stamp, SPAWN_FORWARD_DISTANCE,
-    SPAWN_VERTICAL_OFFSET,
+    compute_spawn_position, needs_canonical_prefab_stamp, RIGIDBODY_COLLISION_CONTINUOUS,
+    SPAWN_DROP_DIST_UP, SPAWN_FORWARD_DISTANCE, SPAWN_VERTICAL_OFFSET,
 };
 use crate::ui::{
     draw_spawner_tab_inner, format_card_subtitle, truncate_cell_text, SpawnerUiState, GRID_COLUMNS,
@@ -87,6 +90,14 @@ fn verified_non_icf_rvas_match_re_specification() {
     assert_eq!(RVA_SPRITE_GET_RECT, 0x2B2F0F0);
     assert_eq!(RVA_TEXTURE_GET_WIDTH, 0x2B08820);
     assert_eq!(RVA_TEXTURE_GET_HEIGHT, 0x2B087E0);
+    assert_eq!(RVA_RIGIDBODY_SET_COLLISION_DETECTION_MODE, 0x2B9E880);
+    const {
+        assert!(!sdk_rvas::unity_engine::rigidbody::SET_COLLISION_DETECTION_MODE.icf_shared);
+    }
+    assert_eq!(RVA_RIGIDBODY_SET_VELOCITY, 0x2B9EE30);
+    const { assert!(!sdk_rvas::unity_engine::rigidbody::SET_VELOCITY.icf_shared) };
+    assert_eq!(RVA_RIGIDBODY_SET_ANGULAR_VELOCITY, 0x2B9E790);
+    const { assert!(!sdk_rvas::unity_engine::rigidbody::SET_ANGULAR_VELOCITY.icf_shared) };
 }
 
 #[test]
@@ -418,6 +429,10 @@ fn unity_bottom_left_rect_converts_to_dx11_top_left_uv() {
 
 #[test]
 fn spawn_position_places_item_in_front_and_above_player() {
+    assert!((SPAWN_VERTICAL_OFFSET - 0.85).abs() < 1e-6);
+    assert!((SPAWN_DROP_DIST_UP - 0.15).abs() < 1e-6);
+    assert_eq!(RIGIDBODY_COLLISION_CONTINUOUS, 1);
+
     let pos = Vector3 {
         x: 10.0,
         y: 2.0,
@@ -1013,4 +1028,105 @@ fn needs_canonical_prefab_stamp_detects_missing_and_clone_polluted_names() {
     assert!(needs_canonical_prefab_stamp(Some("body_harness(clone)")));
     assert!(!needs_canonical_prefab_stamp(Some("body_harness")));
     assert!(!needs_canonical_prefab_stamp(Some("ballgag")));
+}
+
+#[test]
+fn forced_visible_devices_are_unhidden_in_build_merge_and_cache_load() {
+    assert!(is_forced_visible_id("zapper"));
+    assert!(is_forced_visible_id("ZAPPER"));
+    assert!(is_forced_visible_id("egg1"));
+    assert!(is_forced_visible_id("electro_nipple_clamps"));
+    assert!(!is_forced_visible_id("hair_hidden"));
+
+    let built = build_catalog_entries(vec![
+        RawCatalogItem {
+            id: "zapper".into(),
+            display_name: "Zapper".into(),
+            category: ItemCategory::Clothing,
+            displayed_on_screen: false,
+            source: CatalogSource::SceneInstance,
+            ..RawCatalogItem::default()
+        },
+        RawCatalogItem {
+            id: "hair_hidden".into(),
+            display_name: "Hidden hair".into(),
+            category: ItemCategory::Misc,
+            displayed_on_screen: false,
+            source: CatalogSource::SceneInstance,
+            ..RawCatalogItem::default()
+        },
+    ]);
+    assert!(
+        built
+            .iter()
+            .find(|e| e.id == "zapper")
+            .unwrap()
+            .displayed_on_screen
+    );
+    assert!(
+        !built
+            .iter()
+            .find(|e| e.id == "hair_hidden")
+            .unwrap()
+            .displayed_on_screen
+    );
+
+    // Existing persisted v3 catalog.json with zapper=false is normalized visible on load & merge.
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("fots_spawner_zapper_{stamp}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("catalog.json");
+    std::fs::write(
+        &path,
+        format!(
+            r#"{{"version":{CATALOG_SCHEMA_VERSION},"entries":[{{"id":"zapper","display_name":"Zapper","category":"Clothing","displayed_on_screen":false,"source":"SceneInstance"}},{{"id":"egg1","display_name":"Vibrating egg","category":"Clothing","displayed_on_screen":false,"source":"SceneInstance"}},{{"id":"hair_hidden","display_name":"Hidden hair","category":"Misc","displayed_on_screen":false,"source":"SceneInstance"}}]}}"#
+        ),
+    )
+    .unwrap();
+
+    let loaded = CatalogCache::load_from_path(&path).expect("load v3 cache");
+    assert!(
+        loaded
+            .entries
+            .iter()
+            .find(|e| e.id == "zapper")
+            .unwrap()
+            .displayed_on_screen
+    );
+    assert!(
+        loaded
+            .entries
+            .iter()
+            .find(|e| e.id == "egg1")
+            .unwrap()
+            .displayed_on_screen
+    );
+    assert!(
+        !loaded
+            .entries
+            .iter()
+            .find(|e| e.id == "hair_hidden")
+            .unwrap()
+            .displayed_on_screen
+    );
+
+    let merged = merge_catalog_entries(
+        vec![CatalogEntry {
+            id: "electro_nipple_clamps".into(),
+            display_name: "Electro nipple clamps".into(),
+            category: ItemCategory::Misc,
+            displayed_on_screen: false,
+            source: CatalogSource::SceneInstance,
+            lock_code: None,
+            key_code: None,
+            related_ids: Vec::new(),
+        }],
+        Vec::new(),
+    );
+    assert!(merged[0].displayed_on_screen);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

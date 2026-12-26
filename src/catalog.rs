@@ -23,6 +23,18 @@ use std::path::{Path, PathBuf};
 pub const CATALOG_SCHEMA_VERSION: u32 = 3;
 /// Catalog cache filename stored inside `Mods\data\spawner\`.
 pub const CATALOG_FILENAME: &str = "catalog.json";
+/// Canonical item IDs forced visible (`displayed_on_screen = true`) in the Spawner catalog even
+/// when vanilla prefab metadata hides them (e.g. Story-Mode `zapper` + vibe/shock devices).
+pub const FORCED_VISIBLE_IDS: &[&str] = &["zapper", "egg1", "electro_nipple_clamps"];
+
+/// Returns `true` if `id` should always be surfaced as visible (`displayed_on_screen = true`) in
+/// the Spawner catalog regardless of vanilla prefab visibility flags.
+pub fn is_forced_visible_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    FORCED_VISIBLE_IDS
+        .iter()
+        .any(|&cand| trimmed.eq_ignore_ascii_case(cand))
+}
 
 /// Discovery origin recorded for a catalog entry.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -146,13 +158,18 @@ impl CatalogCache {
     pub fn load_from_path(path: &Path) -> Result<Self, String> {
         let raw = fs::read_to_string(path)
             .map_err(|e| format!("failed to read catalog {}: {e}", path.display()))?;
-        let cache: Self = serde_json::from_str(&raw)
+        let mut cache: Self = serde_json::from_str(&raw)
             .map_err(|e| format!("failed to parse catalog {}: {e}", path.display()))?;
         if cache.version != CATALOG_SCHEMA_VERSION {
             return Err(format!(
                 "unsupported catalog version {} (expected {})",
                 cache.version, CATALOG_SCHEMA_VERSION
             ));
+        }
+        for entry in &mut cache.entries {
+            if is_forced_visible_id(&entry.id) {
+                entry.displayed_on_screen = true;
+            }
         }
         Ok(cache)
     }
@@ -411,7 +428,7 @@ pub fn build_catalog_entries(raw_items: Vec<RawCatalogItem>) -> Vec<CatalogEntry
                 id: item.id.clone(),
                 display_name: item.display_name.clone(),
                 category: item.category,
-                displayed_on_screen: item.displayed_on_screen,
+                displayed_on_screen: item.displayed_on_screen || is_forced_visible_id(&item.id),
                 source: item.source,
                 lock_code: item.lock_code.clone().filter(|s| !s.trim().is_empty()),
                 key_code: item.key_code.clone().filter(|s| !s.trim().is_empty()),
@@ -439,11 +456,17 @@ pub fn merge_catalog_entries(
 ) -> Vec<CatalogEntry> {
     let mut by_key: HashMap<String, CatalogEntry> =
         HashMap::with_capacity(existing.len() + fresh.len());
-    for entry in existing {
+    for mut entry in existing {
+        if is_forced_visible_id(&entry.id) {
+            entry.displayed_on_screen = true;
+        }
         let key = entry.id.to_ascii_lowercase();
         by_key.insert(key, entry);
     }
     for mut entry in fresh {
+        if is_forced_visible_id(&entry.id) {
+            entry.displayed_on_screen = true;
+        }
         let key = entry.id.to_ascii_lowercase();
         if let Some(prev) = by_key.remove(&key) {
             let mut merged_rel: BTreeSet<String> = prev.related_ids.into_iter().collect();

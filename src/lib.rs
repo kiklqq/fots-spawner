@@ -1,4 +1,4 @@
-//! Pure-Rust Item Spawner plugin (`Mods\spawner.dll`, `load_order = 20`) for `fots-modloader`.
+//! Pure-Rust Item Spawner plugin (`Mods\spawner.dll`, `load_order = 20`) for `fots-loader`.
 //!
 //! Indexes all spawnable `Proto.Item` templates (`Proto.Repository.prefabs`, `Proto.ItemKit`,
 //! `CharacterTemplate.initialItemKits`, and `Resources.FindObjectsOfTypeAll<Proto.Item>()`) to

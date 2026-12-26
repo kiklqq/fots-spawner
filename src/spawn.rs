@@ -7,12 +7,14 @@
 //! ensuring the cloned `GameObject` is active even if the source item was stored in a container.
 
 use crate::rvas::{
-    discover_live_item_templates, find_repository_prefab, normalize_prefab_id, read_string_field,
-    LiveItemTemplate, TemplateSource, METHOD_GAME_MANAGER_INSTANTIATE_ITEM,
-    METHOD_GAME_MANAGER_INSTANTIATE_ITEM_GO, METHOD_ITEM_COPY, METHOD_ITEM_DROP_AT,
+    discover_live_item_templates, find_repository_prefab, normalize_prefab_id,
+    read_object_collection, read_string_field, LiveItemTemplate, TemplateSource,
+    METHOD_GAME_MANAGER_INSTANTIATE_ITEM, METHOD_GAME_MANAGER_INSTANTIATE_ITEM_GO,
+    METHOD_ITEM_COPY, METHOD_ITEM_DROP_AT, METHOD_RIGIDBODY_SET_ANGULAR_VELOCITY,
+    METHOD_RIGIDBODY_SET_COLLISION_DETECTION_MODE, METHOD_RIGIDBODY_SET_VELOCITY,
 };
 use fots_modloader_il2cpp::{Il2CppApi, Il2CppObject, Quaternion, Vector3};
-use fots_modloader_sdk::generated::offsets;
+use fots_modloader_sdk::generated::{offsets, types};
 use fots_modloader_sdk::il2cpp::{read_field, write_ref_field, write_value_field, Il2CppString};
 use fots_modloader_sdk::unity::{
     is_item_character, is_unity_object_alive, read_local_character, read_world_ready_flags,
@@ -21,8 +23,12 @@ use fots_modloader_sdk::unity::{
 
 /// Forward distance (meters) in front of `localChar` where spawned items are placed.
 pub const SPAWN_FORWARD_DISTANCE: f32 = 0.9;
-/// Vertical lift (meters) above `localChar` root so spawned items do not clip into the floor.
-pub const SPAWN_VERTICAL_OFFSET: f32 = 0.45;
+/// Vertical lift (meters) above `localChar` root so thin rings/collars never clip into deck floors.
+pub const SPAWN_VERTICAL_OFFSET: f32 = 0.85;
+/// Extra vertical lift passed as `distance_up` to `Proto.Item::DropAt`.
+pub const SPAWN_DROP_DIST_UP: f32 = 0.15;
+/// `UnityEngine.CollisionDetectionMode.Continuous = 1` to prevent thin items tunneling through floors.
+pub const RIGIDBODY_COLLISION_CONTINUOUS: i32 = 1;
 /// Offset of `GuidComponent.guid` (`private Guid guid`, verified `dump.cs`).
 const OFFSET_GUID_COMPONENT_GUID: usize = 0x18;
 /// Offset of `GuidComponent.serializedGuid` (`[SerializeField] private byte[]`, verified `dump.cs`).
@@ -236,7 +242,59 @@ impl Drop for SpawnerCloneGuard {
     }
 }
 
-/// Compute the world spawn position `local_pos + normalized(local_forward) * 0.9 + (0, 0.45, 0)`.
+/// Switch all alive `UnityEngine.Rigidbody` components on `spawned` to `Continuous` collision
+/// detection and zero linear/angular velocities so thin items (e.g. `posturecollar`, `chaincollar`)
+/// cannot tunnel through thin ship deck colliders after spawning or dropping.
+unsafe fn stabilize_spawned_rigidbodies(spawned: *mut Il2CppObject) {
+    if !is_unity_object_alive(spawned) {
+        return;
+    }
+    let mut rbs: Vec<*mut Il2CppObject> = Vec::with_capacity(4);
+    let mut push_unique = |cand: *mut Il2CppObject| {
+        if is_unity_object_alive(cand) && !rbs.contains(&cand) {
+            rbs.push(cand);
+        }
+    };
+
+    let primary_rb: *mut Il2CppObject =
+        read_field(spawned, offsets::proto::persistent::instance::RB);
+    push_unique(primary_rb);
+
+    let rb_list_obj: *mut Il2CppObject =
+        read_field(spawned, offsets::proto::persistent::instance::RIGIDBODIES);
+    if !rb_list_obj.is_null() {
+        for rb in read_object_collection(rb_list_obj) {
+            push_unique(rb);
+        }
+    }
+
+    if let Some(go) = Component::game_object(spawned) {
+        if let Some(rb) = GameObject::get_component_meta(go, types::unity_engine::RIGIDBODY) {
+            push_unique(rb);
+        }
+        if let Some(rb) =
+            GameObject::get_component_in_children_meta(go, types::unity_engine::RIGIDBODY, true)
+        {
+            push_unique(rb);
+        }
+    }
+
+    for rb in rbs {
+        let mut mode: i32 = RIGIDBODY_COLLISION_CONTINUOUS;
+        let mut mode_args = fots_modloader_sdk::il2cpp_args![&mut mode];
+        let _ = METHOD_RIGIDBODY_SET_COLLISION_DETECTION_MODE.invoke_instance(rb, &mut mode_args);
+
+        let mut zero_vel = Vector3::default();
+        let mut vel_args = fots_modloader_sdk::il2cpp_args![&mut zero_vel];
+        let _ = METHOD_RIGIDBODY_SET_VELOCITY.invoke_instance(rb, &mut vel_args);
+
+        let mut zero_ang = Vector3::default();
+        let mut ang_args = fots_modloader_sdk::il2cpp_args![&mut zero_ang];
+        let _ = METHOD_RIGIDBODY_SET_ANGULAR_VELOCITY.invoke_instance(rb, &mut ang_args);
+    }
+}
+
+/// Compute the world spawn position `local_pos + normalized(local_forward) * 0.9 + (0, 0.85, 0)`.
 pub fn compute_spawn_position(local_pos: Vector3, local_forward: Vector3) -> Vector3 {
     let len_sq = local_forward.x * local_forward.x
         + local_forward.y * local_forward.y
@@ -411,7 +469,7 @@ pub unsafe fn spawn_item_in_front_of_player(
                     z: 0.0,
                     w: 1.0,
                 };
-                let mut dist_up: f32 = 0.0;
+                let mut dist_up: f32 = SPAWN_DROP_DIST_UP;
                 let mut drop_args =
                     fots_modloader_sdk::il2cpp_args![&mut drop_pos, &mut drop_rot, &mut dist_up];
                 if METHOD_ITEM_DROP_AT
@@ -423,6 +481,8 @@ pub unsafe fn spawn_item_in_front_of_player(
             }
         }
     }
+
+    stabilize_spawned_rigidbodies(spawned);
 
     if positioned {
         Ok(format!("Spawned '{id}'"))
