@@ -1,0 +1,17 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, prod]
+  pull_request:
+    branches: [develop, prod]
+
+jobs:
+  ci:
+    permissions:
+      contents: write
+    uses: kiklqq/fots-modloader/.github/workflows/rust-ci.yml@prod
+    with:
+      artifacts: "target/release/spawner.dll"
+      artifact_name: fots-spawner-win64
+      publish_release: ${{ github.event_name == 'push' && github.ref == 'refs/heads/prod' }}
