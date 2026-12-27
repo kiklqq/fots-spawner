@@ -1,5 +1,7 @@
 //! Pure-Rust catalog search, ranking, category filtering, and sibling related-item expansion.
 
+#![forbid(unsafe_code)]
+
 use crate::catalog::{CatalogEntry, ItemCategory};
 use std::collections::{HashMap, HashSet};
 

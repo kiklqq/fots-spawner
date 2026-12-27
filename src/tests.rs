@@ -1,5 +1,6 @@
 //! Comprehensive offline unit test suite for `fots-spawner`.
 
+use crate::__fots_plugin_abi::fots_plugin_info;
 use crate::catalog::{
     CATALOG_SCHEMA_VERSION, CatalogCache, CatalogEntry, CatalogSource, CategorySignals,
     ItemCategory, RawCatalogItem, build_catalog_entries, classify_item, merge_catalog_entries,
@@ -9,7 +10,7 @@ use crate::icons::{
     fit_icon_dimensions, is_placeholder_icon_name, unity_outer_uv_to_dx11_uv,
     unity_rect_to_dx11_uv,
 };
-use crate::plugin::fots_plugin_info;
+use crate::plugin::SpawnerPlugin;
 use crate::rvas::{
     RVA_ACTOR_GET_CATEGORY_SPRITE, RVA_CHARACTER_GET_ITEMS_ON_OPERATOR,
     RVA_COMPONENT_GET_GAME_OBJECT, RVA_GAME_MANAGER_INSTANTIATE_ITEM,
@@ -36,15 +37,22 @@ use crate::ui::{
     format_card_subtitle, truncate_cell_text,
 };
 use core::ffi::{CStr, c_char, c_void};
-use fots_modloader_abi::{
+use fots_modloader_sdk::prelude::{NativeTexture, Plugin, Ui, Vector3};
+use fots_modloader_sdk::raw::fots_modloader_abi::{
     FOTS_ABI_VERSION, PLUGIN_FLAG_RUNTIME_INIT, UiApi, UiChildFn, UiColumnFn,
 };
-use fots_modloader_il2cpp::Vector3;
-use fots_modloader_sdk::generated::rvas as sdk_rvas;
+use fots_modloader_sdk::raw::generated::rvas as sdk_rvas;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn plugin_info_metadata_and_load_order_match_spec() {
+    assert_eq!(SpawnerPlugin::META.name, "spawner");
+    assert_eq!(SpawnerPlugin::META.version, "0.1.0");
+    assert_eq!(SpawnerPlugin::META.load_order, 20);
+    assert_eq!(SpawnerPlugin::META.ui_tab, Some("Spawner"));
+    const { assert!(SpawnerPlugin::META.runtime_init) };
+    const { assert!(!SpawnerPlugin::META.early_init) };
+
     let ptr = fots_plugin_info();
     assert!(!ptr.is_null());
     let info = unsafe { *ptr };
@@ -535,8 +543,9 @@ fn icon_cache_enqueues_once_and_never_retries_missing() {
     assert_eq!(cache.pending_count(), 1);
 
     let icon = CachedIcon {
-        srv_ptr: 0x1234,
-        uv: [0.0, 0.0, 0.5, 0.5],
+        texture: unsafe {
+            NativeTexture::from_raw_srv(0x1234 as *mut c_void, [0.0, 0.0, 0.5, 0.5]).unwrap()
+        },
         aspect: 1.0,
     };
     cache.insert_ready_for_test("a", icon);
@@ -767,24 +776,20 @@ fn spawner_tab_renders_paginated_cards_icons_and_actions_via_mock_ui_api() {
         ..MockUi::default()
     };
 
-    let actions = unsafe {
-        draw_spawner_tab_inner(
-            (&mut mock as *mut MockUi) as *mut c_void,
-            &MOCK_UI_API,
-            &mut ui_state,
-            &entries,
-            true,
-            |id| {
-                requested_icons.push(id.to_string());
-                // Use tall boot aspect (0.5) on item_00 to verify aspect preservation.
-                let aspect = if id == "item_00" { 0.5 } else { 1.0 };
-                Some(CachedIcon {
-                    srv_ptr: 0xDEAD,
-                    uv: [0.1, 0.2, 0.8, 0.9],
-                    aspect,
-                })
-            },
-        )
+    let actions = {
+        let mut ui = unsafe { Ui::from_raw((&mut mock as *mut MockUi).cast(), &MOCK_UI_API) };
+        draw_spawner_tab_inner(&mut ui, &mut ui_state, &entries, true, |id| {
+            requested_icons.push(id.to_string());
+            // Use tall boot aspect (0.5) on item_00 to verify aspect preservation.
+            let aspect = if id == "item_00" { 0.5 } else { 1.0 };
+            Some(CachedIcon {
+                texture: unsafe {
+                    NativeTexture::from_raw_srv(0xDEAD as *mut c_void, [0.1, 0.2, 0.8, 0.9])
+                        .unwrap()
+                },
+                aspect,
+            })
+        })
     };
 
     assert_eq!(requested_icons.len(), ITEMS_PER_PAGE);
@@ -817,15 +822,9 @@ fn spawner_tab_renders_paginated_cards_icons_and_actions_via_mock_ui_api() {
         click_button_index: Some(("Spawn".to_string(), 5)),
         ..MockUi::default()
     };
-    let actions_p2 = unsafe {
-        draw_spawner_tab_inner(
-            (&mut mock_page2 as *mut MockUi) as *mut c_void,
-            &MOCK_UI_API,
-            &mut ui_state,
-            &entries,
-            true,
-            |_| None,
-        )
+    let actions_p2 = {
+        let mut ui = unsafe { Ui::from_raw((&mut mock_page2 as *mut MockUi).cast(), &MOCK_UI_API) };
+        draw_spawner_tab_inner(&mut ui, &mut ui_state, &entries, true, |_| None)
     };
     assert_eq!(mock_page2.grid_rows, vec![GRID_COLUMNS, GRID_COLUMNS]);
     assert_eq!(mock_page2.cards_drawn, 6);
@@ -842,16 +841,11 @@ fn spawner_tab_renders_paginated_cards_icons_and_actions_via_mock_ui_api() {
     ui_state.selected_category = ItemCategory::Restraints;
     ui_state.page = 0;
     let mut mock_filtered = MockUi::default();
-    let _ = unsafe {
-        draw_spawner_tab_inner(
-            (&mut mock_filtered as *mut MockUi) as *mut c_void,
-            &MOCK_UI_API,
-            &mut ui_state,
-            &entries,
-            true,
-            |_| None,
-        )
-    };
+    {
+        let mut ui =
+            unsafe { Ui::from_raw((&mut mock_filtered as *mut MockUi).cast(), &MOCK_UI_API) };
+        let _ = draw_spawner_tab_inner(&mut ui, &mut ui_state, &entries, true, |_| None);
+    }
     assert!(!mock_filtered.labels.iter().any(|l| l == "Restraints"));
 }
 
@@ -1049,8 +1043,9 @@ fn icon_cache_batch_take_and_apply_decouples_mutex_from_live_resolution() {
     assert_eq!(cache.pending_count(), 10 - MAX_RESOLVES_PER_FRAME);
 
     let icon = CachedIcon {
-        srv_ptr: 0xBEEF,
-        uv: [0.0, 0.0, 1.0, 1.0],
+        texture: unsafe {
+            NativeTexture::from_raw_srv(0xBEEF as *mut c_void, [0.0, 0.0, 1.0, 1.0]).unwrap()
+        },
         aspect: 1.0,
     };
     cache.apply_resolved_batch(vec![
@@ -1111,4 +1106,71 @@ fn card_subtitle_shows_category_only_on_all_tab() {
         format_card_subtitle(ItemCategory::Keys, ItemCategory::Keys),
         None
     );
+}
+
+#[test]
+fn instantiate_prefab_hook_uses_hook_manager_and_cleans_up_on_drop() {
+    use crate::spawn::{clear_instantiate_prefab_trampoline, install_instantiate_prefab_hook};
+    use fots_modloader_sdk::prelude::HookManager;
+    use fots_modloader_sdk::raw::fots_modloader_abi::HookApi;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CREATED_RVA: AtomicUsize = AtomicUsize::new(0);
+    static ENABLED: AtomicUsize = AtomicUsize::new(0);
+    static DISABLED: AtomicUsize = AtomicUsize::new(0);
+    static REMOVED: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn m_create_raw(
+        _t: *mut c_void,
+        _d: *mut c_void,
+        _o: *mut *mut c_void,
+    ) -> u64 {
+        0
+    }
+    unsafe extern "C" fn m_create_rva(
+        rva: usize,
+        icf: u8,
+        _d: *mut c_void,
+        out_orig: *mut *mut c_void,
+    ) -> u64 {
+        assert_eq!(icf, 0);
+        CREATED_RVA.store(rva, Ordering::SeqCst);
+        unsafe { *out_orig = 0xCAFE_BABE as *mut c_void };
+        42
+    }
+    unsafe extern "C" fn m_enable(h: u64) -> i32 {
+        assert_eq!(h, 42);
+        ENABLED.fetch_add(1, Ordering::SeqCst);
+        1
+    }
+    unsafe extern "C" fn m_disable(h: u64) -> i32 {
+        assert_eq!(h, 42);
+        DISABLED.fetch_add(1, Ordering::SeqCst);
+        1
+    }
+    unsafe extern "C" fn m_remove(h: u64) -> i32 {
+        assert_eq!(h, 42);
+        REMOVED.fetch_add(1, Ordering::SeqCst);
+        1
+    }
+
+    let hooks = HookManager::from_host(HookApi {
+        create_raw: m_create_raw,
+        create_rva: m_create_rva,
+        enable: m_enable,
+        disable: m_disable,
+        remove: m_remove,
+    });
+    {
+        let handle = install_instantiate_prefab_hook(&hooks).expect("hook install");
+        assert!(handle.is_enabled());
+        assert_eq!(
+            CREATED_RVA.load(Ordering::SeqCst),
+            RVA_GAME_MANAGER_INSTANTIATE_PREFAB
+        );
+        assert_eq!(ENABLED.load(Ordering::SeqCst), 1);
+    }
+    clear_instantiate_prefab_trampoline();
+    assert_eq!(DISABLED.load(Ordering::SeqCst), 1);
+    assert_eq!(REMOVED.load(Ordering::SeqCst), 1);
 }

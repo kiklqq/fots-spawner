@@ -1,5 +1,7 @@
 //! Spawn placement, save/load `InstantiatePrefab` fallback, and forced-visible catalog unit tests.
 
+#![forbid(unsafe_code)]
+
 use crate::catalog::{
     CATALOG_SCHEMA_VERSION, CatalogCache, CatalogEntry, CatalogSource, ItemCategory,
     RawCatalogItem, build_catalog_entries, is_forced_visible_id, merge_catalog_entries,
@@ -132,27 +134,12 @@ fn instantiate_prefab_fallback_normalizes_and_prefers_prefab_over_scene_instance
     assert_eq!(canonical_item_lookup_key("body_harness"), "bodyharness");
 
     let templates = vec![
-        LiveItemTemplate {
-            id: "armbinder".into(),
-            item_ptr: 0x100,
-            go_ptr: 0x101,
-            source: TemplateSource::OwnedSceneInstance,
-        },
-        LiveItemTemplate {
-            id: "armbinder".into(),
-            item_ptr: 0x200,
-            go_ptr: 0x201,
-            source: TemplateSource::PrefabAsset,
-        },
-        LiveItemTemplate {
-            id: "body_harness".into(),
-            item_ptr: 0x300,
-            go_ptr: 0x301,
-            source: TemplateSource::LooseSceneInstance,
-        },
+        LiveItemTemplate::new_for_test("armbinder", 0x100, TemplateSource::OwnedSceneInstance),
+        LiveItemTemplate::new_for_test("armbinder", 0x200, TemplateSource::PrefabAsset),
+        LiveItemTemplate::new_for_test("body_harness", 0x300, TemplateSource::LooseSceneInstance),
     ];
     let arm = select_best_fallback_template(&templates, "ARMBINDER (Clone)").unwrap();
-    assert_eq!(arm.item_ptr, 0x200);
+    assert_eq!(arm.test_tag, 0x200);
     assert_eq!(arm.source, TemplateSource::PrefabAsset);
     let bh = select_best_fallback_template(&templates, "BodyHarness(Clone)").unwrap();
     assert_eq!(bh.id, "body_harness");

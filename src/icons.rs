@@ -1,19 +1,13 @@
-//! Dynamic lazy 2D preview icon resolver (`Sprite` / `Texture2D` -> DX11 `ID3D11ShaderResourceView*`).
+//! Dynamic lazy 2D preview icon resolver (`Sprite` -> DX11 `NativeTexture`).
 //!
 //! Only visible item cards request icons; lookups are rate-limited on the Unity main thread
-//! (`MAX_RESOLVES_PER_FRAME = 6`) and cleared on scene transitions or shutdown so stale native
-//! DX11 SRV pointers are never dereferenced.
+//! (`MAX_RESOLVES_PER_FRAME = 6`) via `fots_modloader_sdk::game` and cleared on scene transitions or
+//! shutdown so stale native DX11 SRV handles are never rendered.
 
-use crate::rvas::{
-    LiveItemTemplate, RVA_SPRITE_GET_OUTER_UVS, RVA_SPRITE_GET_RECT, RVA_SPRITE_GET_TEXTURE,
-    RVA_SPRITE_GET_TEXTURE_RECT, RVA_SPRITE_GET_TEXTURE_RECT_INTERNAL, RVA_TEXTURE_GET_HEIGHT,
-    RVA_TEXTURE_GET_WIDTH, UnityRect, UnityVec4, find_repository_prefab,
-    resolve_texture_native_ptr_icall,
-};
-use fots_modloader_il2cpp::{Il2CppApi, Il2CppObject, MethodInfo};
-use fots_modloader_sdk::generated::{offsets, types};
-use fots_modloader_sdk::il2cpp::{read_field, read_object_collection};
-use fots_modloader_sdk::unity::{GameObject, is_unity_object_alive, read_unity_object_name};
+#![forbid(unsafe_code)]
+
+use crate::rvas::{LiveItemTemplate, UnityRect, UnityVec4};
+use fots_modloader_sdk::prelude::{Item, MainThread, NativeTexture};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Maximum number of lazy Unity sprite -> SRV resolves performed per main-thread frame.
@@ -28,12 +22,11 @@ pub const MIN_ICON_ASPECT: f32 = 0.25;
 /// Maximum width/height aspect ratio allowed when preserving sprite proportions.
 pub const MAX_ICON_ASPECT: f32 = 4.0;
 
-/// Resolved native DX11 SRV pointer, quad UV rect `[u0, v0, u1, v1]`, and cropped aspect ratio
+/// Resolved native DX11 [`NativeTexture`] handle paired with its cropped aspect ratio
 /// (`crop_w / crop_h`).
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct CachedIcon {
-    pub srv_ptr: usize,
-    pub uv: [f32; 4],
+    pub texture: NativeTexture,
     pub aspect: f32,
 }
 
@@ -69,11 +62,6 @@ enum IconSlot {
 
 /// Convert Unity's bottom-up `Sprite.GetOuterUVs()` `(u_min, v_min, u_max, v_max)` to `egui`
 /// quad UV coordinates `[u0, v0, u1, v1]` for a Unity D3D11 bottom-up `ID3D11Texture2D`.
-///
-/// In Unity D3D11, texture row `v = 0.0` is the **bottom** of the sprite and `v = 1.0` is the
-/// **top**. `egui` maps `v0` to the quad's top edge and `v1` to the quad's bottom edge, so we
-/// emit `[u_min, v_max, u_max, v_min]` (`v0 > v1`) to crop the exact SpriteAtlas sub-rect and
-/// display it right-side up.
 pub fn unity_outer_uv_to_dx11_uv(outer: UnityVec4) -> Option<[f32; 4]> {
     if !outer.x.is_finite() || !outer.y.is_finite() || !outer.z.is_finite() || !outer.w.is_finite()
     {
@@ -91,9 +79,6 @@ pub fn unity_outer_uv_to_dx11_uv(outer: UnityVec4) -> Option<[f32; 4]> {
 
 /// Convert a Unity bottom-left pixel rect `(x, y, width, height)` inside a `(tex_width, tex_height)`
 /// bottom-up D3D11 `Texture2D` to `egui` quad UV coordinates `[u0, v0, u1, v1]`.
-///
-/// Emits `[u_min, v_max, u_max, v_min]` so the sprite crops the true bottom-up atlas region and
-/// renders right-side up in `egui`.
 pub fn unity_rect_to_dx11_uv(rect: UnityRect, tex_width: i32, tex_height: i32) -> [f32; 4] {
     if tex_width <= 0
         || tex_height <= 0
@@ -144,8 +129,8 @@ pub fn is_placeholder_icon_name(name: &str) -> bool {
     )
 }
 
-/// In-memory lazy icon cache shared between the overlay render thread (enqueue/read) and the
-/// Unity main thread (rate-limited IL2CPP resolution + clear on scene unload/shutdown).
+/// In-memory lazy icon cache shared between the overlay render callback (enqueue/read) and the
+/// Unity main thread (rate-limited resolution + clear on scene unload/shutdown).
 #[derive(Default)]
 pub struct IconCache {
     slots: HashMap<String, IconSlot>,
@@ -170,7 +155,7 @@ impl IconCache {
         None
     }
 
-    /// Clear all cached SRV pointers and pending lookups (must be called on scene unload/shutdown).
+    /// Clear all cached native textures and pending lookups (called on scene unload/shutdown).
     pub fn clear(&mut self) {
         self.slots.clear();
         self.queue.clear();
@@ -181,8 +166,7 @@ impl IconCache {
         self.queue.len()
     }
 
-    /// Pop up to `max_count` queued item IDs so the caller can perform Unity/IL2CPP icon
-    /// resolution on the main thread WITHOUT holding the runtime mutex across `GetNativeTexturePtr`.
+    /// Pop up to `max_count` queued item IDs for rate-limited main-thread resolution.
     pub fn take_pending_batch(&mut self, max_count: usize) -> Vec<String> {
         let count = max_count.min(self.queue.len());
         let mut batch = Vec::with_capacity(count);
@@ -218,171 +202,33 @@ impl IconCache {
     }
 }
 
-/// Recursively read an `Operable`'s own `spriteOverride` (`+0x318`) -> `sprite` (`+0x310`) ->
-/// `slaveOperables` (`+0x378`) fields directly, without ever invoking `Operable::get_Sprite()` or
-/// `Actor::GetCategorySprite()`.
-///
-/// `Operable::get_Sprite()` (`0x87BA50`) itself tail-calls `Actor::GetCategorySprite()` (`0x6C6BB0`)
-/// when an item has no serialized icon (e.g. `boxers_dave_shl`), returning an untinted solid-white
-/// category square. Reading the serialized fields directly returns `None` for those items so the UI
-/// draws a clean empty placeholder tile instead.
-unsafe fn resolve_item_sprite_depth(
-    operable: *mut Il2CppObject,
-    depth: usize,
-) -> Option<*mut Il2CppObject> {
-    unsafe {
-        if !is_unity_object_alive(operable) {
-            return None;
-        }
-        let sp_override = read_field::<*mut Il2CppObject>(
-            operable,
-            offsets::proto::operable::instance::SPRITE_OVERRIDE,
-        );
-        if is_unity_object_alive(sp_override) {
-            return Some(sp_override);
-        }
-        let sp =
-            read_field::<*mut Il2CppObject>(operable, offsets::proto::operable::instance::SPRITE);
-        if is_unity_object_alive(sp) {
-            return Some(sp);
-        }
-        if depth == 0 {
-            return None;
-        }
-        let slaves_obj = read_field::<*mut Il2CppObject>(
-            operable,
-            offsets::proto::operable::instance::SLAVE_OPERABLES,
-        );
-        if slaves_obj.is_null() {
-            return None;
-        }
-        for slave in read_object_collection(slaves_obj) {
-            if slave != operable
-                && let Some(sp) = resolve_item_sprite_depth(slave, depth - 1)
-            {
-                return Some(sp);
-            }
-        }
-        None
-    }
-}
-
-unsafe fn resolve_item_sprite(item: *mut Il2CppObject) -> Option<*mut Il2CppObject> {
-    unsafe { resolve_item_sprite_depth(item, 2) }
-}
-
 /// Resolve a single item's 2D preview icon on the Unity main thread using either its cached
 /// [`LiveItemTemplate`] or a fallback `Repository.prefabs` lookup.
-///
-/// # Safety
-/// Must be called on the Unity main thread while `is_playing && !loading_scenes`.
-pub unsafe fn resolve_item_icon_live(
+pub fn resolve_item_icon_live(
+    game: &MainThread,
     prefab_id: &str,
     template: Option<&LiveItemTemplate>,
 ) -> Option<CachedIcon> {
-    unsafe {
-        let api = Il2CppApi::get()?;
-        let get_native_ptr = resolve_texture_native_ptr_icall()?;
-        let item = if let Some(tmpl) = template {
-            let item_ptr = tmpl.item_ptr as *mut Il2CppObject;
-            if is_unity_object_alive(item_ptr) {
-                item_ptr
-            } else {
-                let go_ptr = tmpl.go_ptr as *mut Il2CppObject;
-                GameObject::get_component_meta(go_ptr, types::proto::ITEM).or_else(|| {
-                    GameObject::get_component_in_children_meta(go_ptr, types::proto::ITEM, true)
-                })?
-            }
-        } else {
-            let prefab_go = find_repository_prefab(prefab_id)?;
-            GameObject::get_component_meta(prefab_go, types::proto::ITEM).or_else(|| {
-                GameObject::get_component_in_children_meta(prefab_go, types::proto::ITEM, true)
-            })?
-        };
-        let sprite = resolve_item_sprite(item)?;
+    let item = if let Some(tmpl) = template {
+        tmpl.resolve_item(game).or_else(|| {
+            let go = tmpl.resolve_go(game)?;
+            go.component::<Item<'static>>()
+                .or_else(|| go.component_in_children::<Item<'static>>(true))
+        })?
+    } else {
+        let prefab_go = game.game_manager()?.repository()?.find_prefab(prefab_id)?;
+        prefab_go
+            .component::<Item<'static>>()
+            .or_else(|| prefab_go.component_in_children::<Item<'static>>(true))?
+    };
 
-        if let Some(sprite_name) = read_unity_object_name(sprite)
-            && is_placeholder_icon_name(&sprite_name)
-        {
-            return None;
-        }
-
-        type FnSpriteGetTexture =
-            unsafe extern "C" fn(*mut Il2CppObject, *const MethodInfo) -> *mut Il2CppObject;
-        type FnSpriteGetOuterUvs =
-            unsafe extern "C" fn(*mut Il2CppObject, *const MethodInfo) -> UnityVec4;
-        type FnSpriteGetRect =
-            unsafe extern "C" fn(*mut Il2CppObject, *const MethodInfo) -> UnityRect;
-        type FnTexDim = unsafe extern "C" fn(*mut Il2CppObject, *const MethodInfo) -> i32;
-
-        let fn_get_tex: FnSpriteGetTexture =
-            core::mem::transmute(api.rva_ptr(RVA_SPRITE_GET_TEXTURE));
-        let tex = fn_get_tex(sprite, core::ptr::null());
-        if !is_unity_object_alive(tex) {
-            return None;
-        }
-        if let Some(tex_name) = read_unity_object_name(tex)
-            && is_placeholder_icon_name(&tex_name)
-        {
-            return None;
-        }
-
-        let fn_get_width: FnTexDim = core::mem::transmute(api.rva_ptr(RVA_TEXTURE_GET_WIDTH));
-        let fn_get_height: FnTexDim = core::mem::transmute(api.rva_ptr(RVA_TEXTURE_GET_HEIGHT));
-        let tex_w = fn_get_width(tex, core::ptr::null());
-        let tex_h = fn_get_height(tex, core::ptr::null());
-        if tex_w < MIN_ICON_TEXTURE_DIM || tex_h < MIN_ICON_TEXTURE_DIM {
-            return None;
-        }
-
-        // Prefer Sprite::GetOuterUVs() (exact normalized SpriteAtlas bounds even for tight-packed sprites),
-        // falling back to internal GetTextureRect() -> get_textureRect() -> get_rect().
-        let fn_get_outer_uvs: FnSpriteGetOuterUvs =
-            core::mem::transmute(api.rva_ptr(RVA_SPRITE_GET_OUTER_UVS));
-        let outer_uvs = fn_get_outer_uvs(sprite, core::ptr::null());
-        let uv = if let Some(uv) = unity_outer_uv_to_dx11_uv(outer_uvs) {
-            uv
-        } else {
-            let fn_get_tex_rect_int: FnSpriteGetRect =
-                core::mem::transmute(api.rva_ptr(RVA_SPRITE_GET_TEXTURE_RECT_INTERNAL));
-            let mut rect = fn_get_tex_rect_int(sprite, core::ptr::null());
-            if !rect.width.is_finite()
-                || !rect.height.is_finite()
-                || rect.width <= 0.0
-                || rect.height <= 0.0
-            {
-                let fn_get_tex_rect: FnSpriteGetRect =
-                    core::mem::transmute(api.rva_ptr(RVA_SPRITE_GET_TEXTURE_RECT));
-                rect = fn_get_tex_rect(sprite, core::ptr::null());
-            }
-            if !rect.width.is_finite()
-                || !rect.height.is_finite()
-                || rect.width <= 0.0
-                || rect.height <= 0.0
-            {
-                let fn_get_rect: FnSpriteGetRect =
-                    core::mem::transmute(api.rva_ptr(RVA_SPRITE_GET_RECT));
-                rect = fn_get_rect(sprite, core::ptr::null());
-            }
-            unity_rect_to_dx11_uv(rect, tex_w, tex_h)
-        };
-
-        let crop_w = (uv[2] - uv[0]).abs() * (tex_w as f32);
-        let crop_h = (uv[1] - uv[3]).abs() * (tex_h as f32);
-        if crop_w < MIN_ICON_CROP_PIXELS || crop_h < MIN_ICON_CROP_PIXELS {
-            return None;
-        }
-        let aspect = (crop_w / crop_h).clamp(MIN_ICON_ASPECT, MAX_ICON_ASPECT);
-
-        let native_ptr = get_native_ptr(tex);
-        if native_ptr.is_null() {
-            return None;
-        }
-
-        Some(CachedIcon {
-            srv_ptr: native_ptr as usize,
-            uv,
-            aspect,
-        })
+    let sprite = item.sprite()?;
+    if let Some(sprite_name) = sprite.name()
+        && is_placeholder_icon_name(&sprite_name)
+    {
+        return None;
     }
+
+    let (texture, aspect) = sprite.to_native_texture()?;
+    Some(CachedIcon { texture, aspect })
 }

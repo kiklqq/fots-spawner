@@ -2,9 +2,9 @@
 //!
 //! Indexes all spawnable `Proto.Item` templates (`Proto.Repository.prefabs`, `Proto.ItemKit`,
 //! `CharacterTemplate.initialItemKits`, and `Resources.FindObjectsOfTypeAll<Proto.Item>()`) to
-//! `Mods\data\spawner\catalog.json`, lazily resolves visible 2D item sprites without holding the
-//! runtime mutex across `GetNativeTexturePtr`, and spawns both repository and non-repository items
-//! safely on the Unity main thread.
+//! `Mods\data\spawner\catalog.json`, lazily resolves visible 2D item sprites on the Unity main
+//! thread via `fots-sdk`, and spawns both repository and non-repository items safely into player
+//! inventory/hands or in front of the player.
 
 pub mod catalog;
 pub mod icons;
@@ -20,4 +20,4 @@ mod tests;
 #[cfg(test)]
 mod tests_spawn;
 
-pub use plugin::{fots_plugin_info, fots_plugin_init, fots_plugin_shutdown};
+fots_modloader_sdk::export_plugin!(plugin::SpawnerPlugin);
