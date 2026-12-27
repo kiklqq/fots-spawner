@@ -193,15 +193,6 @@ where
         }
     });
 
-    if !state.status_text.is_empty() {
-        let color = if state.status_is_error {
-            COLOR_STATUS_ERR
-        } else {
-            COLOR_STATUS_OK
-        };
-        ui.colored_label(color, &state.status_text);
-    }
-
     ui.separator();
 
     if hits.is_empty() {
@@ -211,43 +202,56 @@ where
             "No matching items."
         };
         ui.colored_label(COLOR_EMPTY, empty_msg);
-        return actions;
-    }
-
-    // 4. Visible page rendered as a 4-column grid of uniform item cards
-    //    (lazy icon resolution ONLY for visible cards).
-    let start = state.page * ITEMS_PER_PAGE;
-    let end = (start + ITEMS_PER_PAGE).min(hits.len());
-    for row_hits in hits[start..end].chunks(GRID_COLUMNS) {
-        let mut cells: [Option<ItemCardView>; GRID_COLUMNS] = [None, None, None, None];
-        for (col, hit) in row_hits.iter().enumerate() {
-            let entry = hit.entry;
-            cells[col] = Some(ItemCardView {
-                id: entry.id.clone(),
-                icon: icon_resolver(&entry.id),
-                title: truncate_cell_text(&entry.display_name, MAX_CARD_TITLE_CHARS),
-                subtitle: format_card_subtitle(entry.category, state.selected_category),
-            });
-        }
-
-        ui.columns(GRID_COLUMNS, |col, ui| {
-            if let Some(card) = cells.get(col).and_then(|c| c.as_ref()) {
-                ui.card(|ui| {
-                    let (tex, draw_size) = match card.icon {
-                        Some(ic) => (Some(ic.texture), fit_icon_dimensions(ICON_SIZE, ic.aspect)),
-                        None => (None, (ICON_SIZE, ICON_SIZE)),
-                    };
-                    ui.native_texture(tex, draw_size);
-                    ui.colored_label(COLOR_TITLE, &card.title);
-                    if let Some(subtitle) = card.subtitle {
-                        ui.colored_label(COLOR_SUBTITLE, subtitle);
-                    }
-                    if ui.button("Spawn") {
-                        actions.spawn_ids.push(card.id.clone());
-                    }
+    } else {
+        // 4. Visible page rendered as a 4-column grid of uniform item cards
+        //    (lazy icon resolution ONLY for visible cards).
+        let start = state.page * ITEMS_PER_PAGE;
+        let end = (start + ITEMS_PER_PAGE).min(hits.len());
+        for row_hits in hits[start..end].chunks(GRID_COLUMNS) {
+            let mut cells: [Option<ItemCardView>; GRID_COLUMNS] = [None, None, None, None];
+            for (col, hit) in row_hits.iter().enumerate() {
+                let entry = hit.entry;
+                cells[col] = Some(ItemCardView {
+                    id: entry.id.clone(),
+                    icon: icon_resolver(&entry.id),
+                    title: truncate_cell_text(&entry.display_name, MAX_CARD_TITLE_CHARS),
+                    subtitle: format_card_subtitle(entry.category, state.selected_category),
                 });
             }
-        });
+
+            ui.columns(GRID_COLUMNS, |col, ui| {
+                if let Some(card) = cells.get(col).and_then(|c| c.as_ref()) {
+                    ui.card(|ui| {
+                        let (tex, draw_size) = match card.icon {
+                            Some(ic) => {
+                                (Some(ic.texture), fit_icon_dimensions(ICON_SIZE, ic.aspect))
+                            }
+                            None => (None, (ICON_SIZE, ICON_SIZE)),
+                        };
+                        ui.native_texture(tex, draw_size);
+                        ui.colored_label(COLOR_TITLE, &card.title);
+                        if let Some(subtitle) = card.subtitle {
+                            ui.colored_label(COLOR_SUBTITLE, subtitle);
+                        }
+                        // Stable per-item egui ID prevents first-click / layout-shift drops.
+                        if ui.button_id("Spawn", &card.id) {
+                            actions.spawn_ids.push(card.id.clone());
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    // Render status footer below the grid so appearing/updating status text never shifts buttons
+    // downward under the user's cursor between clicks.
+    if !state.status_text.is_empty() {
+        let color = if state.status_is_error {
+            COLOR_STATUS_ERR
+        } else {
+            COLOR_STATUS_OK
+        };
+        ui.colored_label(color, &state.status_text);
     }
 
     actions

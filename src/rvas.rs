@@ -17,6 +17,10 @@ pub const RVA_GAME_MANAGER_INSTANTIATE_PREFAB: usize =
     rvas::proto::game_manager::INSTANTIATE_PREFAB.rva;
 pub const RVA_ITEM_COPY: usize = rvas::proto::item::COPY.rva;
 pub const RVA_ITEM_DROP_AT: usize = rvas::proto::item::DROP_AT.rva;
+/// Verified `Proto.Item::FindAttachmentTemplate(string[], int, Criterion)` (`dump.cs`, invoke-only).
+pub const RVA_ITEM_FIND_ATTACHMENT_TEMPLATE: usize = 0x7E37A0;
+/// Verified `Proto.Item::IsHeld(Character)` (`dump.cs`, invoke-only).
+pub const RVA_ITEM_IS_HELD: usize = 0x7E8DB0;
 pub const RVA_ITEM_GET_CONTENTS: usize = rvas::proto::item::GET_CONTENTS.rva;
 pub const RVA_ITEM_IS_CONTAINER: usize = rvas::proto::item::IS_CONTAINER.rva;
 pub const RVA_ITEM_FITS_INSIDE: usize = rvas::proto::item::FITS_INSIDE.rva;
@@ -93,4 +97,18 @@ pub static METHOD_ITEM_COPY: CachedRvaMethod = CachedRvaMethod::new(
     1,
     RVA_ITEM_COPY,
     "Proto.Item::Copy(bool)",
+);
+pub static METHOD_ITEM_FIND_ATTACHMENT_TEMPLATE: CachedRvaMethod = CachedRvaMethod::new(
+    types::proto::ITEM,
+    b"FindAttachmentTemplate\0",
+    3,
+    RVA_ITEM_FIND_ATTACHMENT_TEMPLATE,
+    "Proto.Item::FindAttachmentTemplate(string[],int,Criterion)",
+);
+pub static METHOD_ITEM_IS_HELD: CachedRvaMethod = CachedRvaMethod::new(
+    types::proto::ITEM,
+    b"IsHeld\0",
+    1,
+    RVA_ITEM_IS_HELD,
+    "Proto.Item::IsHeld(Character)",
 );

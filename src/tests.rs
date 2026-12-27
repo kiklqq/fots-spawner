@@ -16,15 +16,15 @@ use crate::rvas::{
     RVA_COMPONENT_GET_GAME_OBJECT, RVA_GAME_MANAGER_INSTANTIATE_ITEM,
     RVA_GAME_MANAGER_INSTANTIATE_ITEM_GO, RVA_GAME_MANAGER_INSTANTIATE_PREFAB,
     RVA_GAME_OBJECT_GET_SCENE, RVA_GAME_OBJECT_SET_ACTIVE, RVA_ITEM_COPY, RVA_ITEM_DROP_AT,
-    RVA_ITEM_FITS_INSIDE, RVA_ITEM_GET_CONTENTS, RVA_ITEM_GET_SPRITE, RVA_ITEM_IS_CHARACTER,
-    RVA_ITEM_IS_CONTAINER, RVA_ITEM_SET_OWNER, RVA_OPERABLE_GET_SHORT_NAME,
-    RVA_OPERABLE_GET_SPRITE, RVA_PERSISTENT_GET_PREFAB_NAME,
-    RVA_RESOURCES_FIND_OBJECTS_OF_TYPE_ALL, RVA_RIGIDBODY_SET_ANGULAR_VELOCITY,
-    RVA_RIGIDBODY_SET_COLLISION_DETECTION_MODE, RVA_RIGIDBODY_SET_IS_KINEMATIC,
-    RVA_RIGIDBODY_SET_USE_GRAVITY, RVA_RIGIDBODY_SET_VELOCITY, RVA_SPRITE_GET_OUTER_UVS,
-    RVA_SPRITE_GET_RECT, RVA_SPRITE_GET_TEXTURE, RVA_SPRITE_GET_TEXTURE_RECT,
-    RVA_SPRITE_GET_TEXTURE_RECT_INTERNAL, RVA_TEXTURE_GET_HEIGHT, RVA_TEXTURE_GET_WIDTH,
-    TemplateSource, UnityRect, UnityVec4, normalize_prefab_id,
+    RVA_ITEM_FIND_ATTACHMENT_TEMPLATE, RVA_ITEM_FITS_INSIDE, RVA_ITEM_GET_CONTENTS,
+    RVA_ITEM_GET_SPRITE, RVA_ITEM_IS_CHARACTER, RVA_ITEM_IS_CONTAINER, RVA_ITEM_IS_HELD,
+    RVA_ITEM_SET_OWNER, RVA_OPERABLE_GET_SHORT_NAME, RVA_OPERABLE_GET_SPRITE,
+    RVA_PERSISTENT_GET_PREFAB_NAME, RVA_RESOURCES_FIND_OBJECTS_OF_TYPE_ALL,
+    RVA_RIGIDBODY_SET_ANGULAR_VELOCITY, RVA_RIGIDBODY_SET_COLLISION_DETECTION_MODE,
+    RVA_RIGIDBODY_SET_IS_KINEMATIC, RVA_RIGIDBODY_SET_USE_GRAVITY, RVA_RIGIDBODY_SET_VELOCITY,
+    RVA_SPRITE_GET_OUTER_UVS, RVA_SPRITE_GET_RECT, RVA_SPRITE_GET_TEXTURE,
+    RVA_SPRITE_GET_TEXTURE_RECT, RVA_SPRITE_GET_TEXTURE_RECT_INTERNAL, RVA_TEXTURE_GET_HEIGHT,
+    RVA_TEXTURE_GET_WIDTH, TemplateSource, UnityRect, UnityVec4, normalize_prefab_id,
 };
 use crate::search::query_catalog;
 use crate::spawn::{
@@ -77,6 +77,8 @@ fn verified_non_icf_rvas_match_re_specification() {
     const { assert!(!sdk_rvas::proto::item::COPY.icf_shared) };
     assert_eq!(RVA_ITEM_DROP_AT, 0x7E16C0);
     const { assert!(!sdk_rvas::proto::item::DROP_AT.icf_shared) };
+    assert_eq!(RVA_ITEM_FIND_ATTACHMENT_TEMPLATE, 0x7E37A0);
+    assert_eq!(RVA_ITEM_IS_HELD, 0x7E8DB0);
     assert_eq!(RVA_ITEM_GET_CONTENTS, 0x7E5740);
     const { assert!(!sdk_rvas::proto::item::GET_CONTENTS.icf_shared) };
     assert_eq!(RVA_ITEM_IS_CONTAINER, 0x7E8930);
@@ -494,14 +496,6 @@ fn spawn_position_places_item_in_front_and_above_player() {
     )));
     assert!(should_attempt_inventory_placement(None));
     assert_eq!(
-        format_spawn_status("ballgag", SpawnPlacementOutcome::PocketOrBag),
-        "Spawned 'ballgag' into pocket/bag"
-    );
-    assert_eq!(
-        format_spawn_status("ballgag", SpawnPlacementOutcome::Inventory),
-        "Spawned 'ballgag' into inventory"
-    );
-    assert_eq!(
         format_spawn_status("ballgag", SpawnPlacementOutcome::RightHand),
         "Spawned 'ballgag' into right hand"
     );
@@ -772,7 +766,7 @@ fn spawner_tab_renders_paginated_cards_icons_and_actions_via_mock_ui_api() {
     let mut ui_state = SpawnerUiState::default();
     let mut requested_icons = Vec::new();
     let mut mock = MockUi {
-        click_button_index: Some(("Spawn".to_string(), 0)),
+        click_button_index: Some(("Spawn##item_00".to_string(), 0)),
         ..MockUi::default()
     };
 
@@ -818,8 +812,9 @@ fn spawner_tab_renders_paginated_cards_icons_and_actions_via_mock_ui_api() {
 
     // Page 2 has 6 remaining items -> 2 rows of 4 columns (row 0 = 4 cards, row 1 = 2 cards + 2 empty cells).
     ui_state.page = 1;
+    let last_item_id = format!("item_{:02}", total_entries - 1);
     let mut mock_page2 = MockUi {
-        click_button_index: Some(("Spawn".to_string(), 5)),
+        click_button_index: Some((format!("Spawn##{last_item_id}"), 0)),
         ..MockUi::default()
     };
     let actions_p2 = {

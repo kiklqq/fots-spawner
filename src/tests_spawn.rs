@@ -8,8 +8,13 @@ use crate::catalog::{
 };
 use crate::rvas::{LiveItemTemplate, TemplateSource};
 use crate::spawn::{
-    canonical_item_lookup_key, needs_canonical_prefab_stamp, select_best_fallback_template,
+    ITEM_LOCATION_CONTAINED, ITEM_LOCATION_HELD_BOTH_HANDS, ITEM_LOCATION_HELD_LEFT_HAND,
+    ITEM_LOCATION_HELD_RIGHT_HAND, ITEM_LOCATION_MOBILE, ITEM_LOCATION_WORN, SpawnPlacementOutcome,
+    canonical_item_lookup_key, format_spawn_status, is_held_item_location,
+    needs_canonical_prefab_stamp, select_best_fallback_template,
+    should_attempt_inventory_placement, verify_hand_placement,
 };
+use fots_modloader_sdk::raw::generated::offsets;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
@@ -144,4 +149,83 @@ fn instantiate_prefab_fallback_normalizes_and_prefers_prefab_over_scene_instance
     let bh = select_best_fallback_template(&templates, "BodyHarness(Clone)").unwrap();
     assert_eq!(bh.id, "body_harness");
     assert!(select_best_fallback_template(&templates, "   ").is_none());
+}
+
+#[test]
+fn hands_only_placement_verifies_held_location_and_rejects_worn_or_contained_fallback() {
+    assert_eq!(offsets::proto::item::instance::CURRENT_LOCATION, 0x418);
+
+    // Only HeldLeftHand (3), HeldRightHand (4), HeldBothHands (5) count as genuinely held.
+    assert!(!is_held_item_location(ITEM_LOCATION_MOBILE));
+    assert!(!is_held_item_location(ITEM_LOCATION_WORN));
+    assert!(!is_held_item_location(ITEM_LOCATION_CONTAINED));
+    assert!(is_held_item_location(ITEM_LOCATION_HELD_LEFT_HAND));
+    assert!(is_held_item_location(ITEM_LOCATION_HELD_RIGHT_HAND));
+    assert!(is_held_item_location(ITEM_LOCATION_HELD_BOTH_HANDS));
+
+    // Right hand accepts HeldRightHand / HeldBothHands ONLY when hand operator holds the item.
+    assert!(verify_hand_placement(
+        true,
+        true,
+        ITEM_LOCATION_HELD_RIGHT_HAND
+    ));
+    assert!(verify_hand_placement(
+        true,
+        true,
+        ITEM_LOCATION_HELD_BOTH_HANDS
+    ));
+    assert!(!verify_hand_placement(true, true, ITEM_LOCATION_WORN));
+    assert!(!verify_hand_placement(true, true, ITEM_LOCATION_CONTAINED));
+    assert!(!verify_hand_placement(
+        true,
+        true,
+        ITEM_LOCATION_HELD_LEFT_HAND
+    ));
+    assert!(!verify_hand_placement(
+        true,
+        false,
+        ITEM_LOCATION_HELD_RIGHT_HAND
+    ));
+
+    // Left hand accepts HeldLeftHand / HeldBothHands ONLY when hand operator holds the item.
+    assert!(verify_hand_placement(
+        false,
+        true,
+        ITEM_LOCATION_HELD_LEFT_HAND
+    ));
+    assert!(verify_hand_placement(
+        false,
+        true,
+        ITEM_LOCATION_HELD_BOTH_HANDS
+    ));
+    assert!(!verify_hand_placement(false, true, ITEM_LOCATION_WORN));
+    assert!(!verify_hand_placement(
+        false,
+        true,
+        ITEM_LOCATION_HELD_RIGHT_HAND
+    ));
+    assert!(!verify_hand_placement(
+        false,
+        false,
+        ITEM_LOCATION_HELD_LEFT_HAND
+    ));
+
+    assert!(should_attempt_inventory_placement(Some(
+        ItemCategory::Tools
+    )));
+    assert!(!should_attempt_inventory_placement(Some(
+        ItemCategory::Containers
+    )));
+    assert_eq!(
+        format_spawn_status("zapper", SpawnPlacementOutcome::RightHand),
+        "Spawned 'zapper' into right hand"
+    );
+    assert_eq!(
+        format_spawn_status("zapper", SpawnPlacementOutcome::LeftHand),
+        "Spawned 'zapper' into left hand"
+    );
+    assert_eq!(
+        format_spawn_status("zapper", SpawnPlacementOutcome::WorldDrop),
+        "Spawned 'zapper' in front of you"
+    );
 }

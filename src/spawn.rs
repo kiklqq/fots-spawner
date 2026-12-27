@@ -10,21 +10,23 @@
 
 use crate::catalog::ItemCategory;
 use crate::rvas::{
-    LiveItemTemplate, METHOD_GAME_MANAGER_INSTANTIATE_ITEM_GO, METHOD_ITEM_COPY, TemplateSource,
+    LiveItemTemplate, METHOD_GAME_MANAGER_INSTANTIATE_ITEM_GO, METHOD_ITEM_COPY,
+    METHOD_ITEM_FIND_ATTACHMENT_TEMPLATE, METHOD_ITEM_IS_HELD, TemplateSource,
     discover_live_item_templates, normalize_prefab_id,
 };
 use crate::unity_ops::discover_raw_non_repo_templates;
 use core::cell::Cell;
 use core::ffi::c_void;
+use core::mem::size_of;
 use fots_modloader_sdk::prelude::{
     Character, HookError, HookHandle, HookManager, Item, MainThread, Quaternion, Vector3,
 };
 use fots_modloader_sdk::raw::fots_modloader_il2cpp::{
-    Il2CppApi, Il2CppObject, Il2CppString as RawIl2CppString, MethodInfo,
+    Il2CppApi, Il2CppArrayHeader, Il2CppObject, Il2CppString as RawIl2CppString, MethodInfo,
 };
 use fots_modloader_sdk::raw::generated::{offsets, rvas};
 use fots_modloader_sdk::raw::il2cpp::{
-    Il2CppString, read_field, read_string_field, write_ref_field, write_value_field,
+    Il2CppString, read_field, read_string_field, unbox_value, write_ref_field, write_value_field,
 };
 use fots_modloader_sdk::raw::unity::{
     Component as RawComponent, GameObject as RawGameObject, is_item_character,
@@ -41,6 +43,15 @@ pub const SPAWN_VERTICAL_OFFSET: f32 = 0.85;
 pub const SPAWN_DROP_DIST_UP: f32 = 0.15;
 /// `UnityEngine.CollisionDetectionMode.Continuous = 1` to prevent thin items tunneling through floors.
 pub const RIGIDBODY_COLLISION_CONTINUOUS: i32 = 1;
+/// `Proto.Item.Location` enum values (`dump.cs` TypeDefIndex 2247).
+pub const ITEM_LOCATION_MOBILE: i32 = 0;
+pub const ITEM_LOCATION_WORN: i32 = 1;
+pub const ITEM_LOCATION_CONTAINED: i32 = 2;
+pub const ITEM_LOCATION_HELD_LEFT_HAND: i32 = 3;
+pub const ITEM_LOCATION_HELD_RIGHT_HAND: i32 = 4;
+pub const ITEM_LOCATION_HELD_BOTH_HANDS: i32 = 5;
+/// x64 IL2CPP offset of `System.Collections.Generic.List<T>._size`.
+const OFFSET_LIST_SIZE: usize = 0x18;
 /// Offset of `GuidComponent.guid` (`private Guid guid`, verified `dump.cs`).
 const OFFSET_GUID_COMPONENT_GUID: usize = 0x18;
 /// Offset of `GuidComponent.serializedGuid` (`[SerializeField] private byte[]`, verified `dump.cs`).
@@ -49,16 +60,49 @@ const OFFSET_GUID_COMPONENT_SERIALIZED_GUID: usize = 0x28;
 /// Final placement destination of a newly spawned item.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum SpawnPlacementOutcome {
-    PocketOrBag,
-    Inventory,
     RightHand,
     LeftHand,
     WorldDrop,
     DefaultTransform,
 }
 
-/// Returns `true` when an item of `category` should be placed directly into player pockets,
-/// inventory, or free hands instead of dropping into the world (skips huge `Containers` lockers).
+/// Returns `true` when `location` is one of `Proto.Item.Location`'s held-in-hand states
+/// (`HeldLeftHand = 3`, `HeldRightHand = 4`, `HeldBothHands = 5`), strictly rejecting `Worn (1)`,
+/// `Contained (2)`, and `Mobile (0)`.
+#[inline]
+pub const fn is_held_item_location(location: i32) -> bool {
+    matches!(
+        location,
+        ITEM_LOCATION_HELD_LEFT_HAND
+            | ITEM_LOCATION_HELD_RIGHT_HAND
+            | ITEM_LOCATION_HELD_BOTH_HANDS
+    )
+}
+
+/// Verify that `Item::SetOwner(local_char, ["rhand" | "lhand"])` genuinely placed the item into
+/// the requested hand rather than silently falling back to `defaultAttachmentTemplate` (`Worn` or
+/// `Contained` on `local_char`).
+#[inline]
+pub const fn verify_hand_placement(
+    expected_right: bool,
+    hand_contains_item: bool,
+    location: i32,
+) -> bool {
+    if !hand_contains_item {
+        return false;
+    }
+    if location == ITEM_LOCATION_HELD_BOTH_HANDS {
+        return true;
+    }
+    if expected_right {
+        location == ITEM_LOCATION_HELD_RIGHT_HAND
+    } else {
+        location == ITEM_LOCATION_HELD_LEFT_HAND
+    }
+}
+
+/// Returns `true` when an item of `category` should attempt placement into a free right/left hand
+/// instead of dropping straight into the world (skips large `Containers` lockers).
 #[inline]
 pub const fn should_attempt_inventory_placement(category: Option<ItemCategory>) -> bool {
     !matches!(category, Some(ItemCategory::Containers))
@@ -67,8 +111,6 @@ pub const fn should_attempt_inventory_placement(category: Option<ItemCategory>) 
 /// Format a concise user-facing Spawner UI status message for a spawn placement outcome.
 pub fn format_spawn_status(id: &str, outcome: SpawnPlacementOutcome) -> String {
     match outcome {
-        SpawnPlacementOutcome::PocketOrBag => format!("Spawned '{id}' into pocket/bag"),
-        SpawnPlacementOutcome::Inventory => format!("Spawned '{id}' into inventory"),
         SpawnPlacementOutcome::RightHand => format!("Spawned '{id}' into right hand"),
         SpawnPlacementOutcome::LeftHand => format!("Spawned '{id}' into left hand"),
         SpawnPlacementOutcome::WorldDrop => format!("Spawned '{id}' in front of you"),
@@ -335,7 +377,10 @@ struct SpawnerCloneGuard {
     _temp_prefab_str: Option<Il2CppString>,
     saved_contained_in: *mut Il2CppObject,
     saved_cached_is_owned: u8,
-    saved_contents: *mut Il2CppObject,
+    /// Non-null `List<Item>` whose `_size` was temporarily zeroed during clone (never nulling
+    /// `template_item.contents (+0x430)` so `Item::Start()` never NREs on line 100).
+    contents_list: *mut Il2CppObject,
+    saved_contents_size: i32,
     saved_attachment: *mut Il2CppObject,
     saved_contained_attachments: *mut Il2CppObject,
 }
@@ -416,8 +461,21 @@ impl SpawnerCloneGuard {
                 template_item,
                 offsets::proto::item::instance::CACHED_IS_OWNED,
             );
-            let saved_contents: *mut Il2CppObject =
+            // Keep `template_item.contents (+0x430)` non-null because `Item::Start` (`0x7F3FD0`)
+            // unconditionally dereferences `this.contents` without re-allocating it in `Awake`.
+            // If the template currently holds child items, temporarily zero `List<Item>._size`
+            // so the clone gets a valid empty list without duplicating scene children.
+            let contents_list: *mut Il2CppObject =
                 read_field(template_item, offsets::proto::item::instance::CONTENTS);
+            let saved_contents_size: i32 = if !contents_list.is_null() {
+                let sz: i32 = read_field(contents_list, OFFSET_LIST_SIZE);
+                if sz > 0 {
+                    write_value_field::<i32>(contents_list, OFFSET_LIST_SIZE, 0);
+                }
+                sz
+            } else {
+                0
+            };
             let saved_attachment: *mut Il2CppObject =
                 read_field(template_item, offsets::proto::item::instance::ATTACHMENT);
             let saved_contained_attachments: *mut Il2CppObject = read_field(
@@ -434,11 +492,6 @@ impl SpawnerCloneGuard {
                 template_item,
                 offsets::proto::item::instance::CACHED_IS_OWNED,
                 0,
-            );
-            let _ = write_ref_field(
-                template_item,
-                offsets::proto::item::instance::CONTENTS,
-                core::ptr::null_mut(),
             );
             let _ = write_ref_field(
                 template_item,
@@ -461,7 +514,8 @@ impl SpawnerCloneGuard {
                 _temp_prefab_str: temp_prefab_str,
                 saved_contained_in,
                 saved_cached_is_owned,
-                saved_contents,
+                contents_list,
+                saved_contents_size,
                 saved_attachment,
                 saved_contained_attachments,
             }
@@ -493,11 +547,13 @@ impl Drop for SpawnerCloneGuard {
                     offsets::proto::item::instance::CACHED_IS_OWNED,
                     self.saved_cached_is_owned,
                 );
-                let _ = write_ref_field(
-                    self.template_item,
-                    offsets::proto::item::instance::CONTENTS,
-                    self.saved_contents,
-                );
+                if !self.contents_list.is_null() && self.saved_contents_size > 0 {
+                    write_value_field::<i32>(
+                        self.contents_list,
+                        OFFSET_LIST_SIZE,
+                        self.saved_contents_size,
+                    );
+                }
                 let _ = write_ref_field(
                     self.template_item,
                     offsets::proto::item::instance::ATTACHMENT,
@@ -521,49 +577,121 @@ impl Drop for SpawnerCloneGuard {
     }
 }
 
-/// Attempt to place `spawned` straight into `local_char`'s worn pockets/bags (`["store"]`),
-/// built-in inventory (`["store"]`), or free right/left hand (`["rhand"]` / `["lhand"]`).
+unsafe fn build_single_param_array(param: &str) -> Option<*mut Il2CppObject> {
+    unsafe {
+        let api = Il2CppApi::get()?;
+        let managed = Il2CppString::new(param).ok()?;
+        let str_cls = (api.il2cpp_object_get_class)(managed.as_ptr() as *const Il2CppObject);
+        if str_cls.is_null() {
+            return None;
+        }
+        let arr = (api.il2cpp_array_new)(str_cls, 1);
+        if arr.is_null() {
+            return None;
+        }
+        let slot = (arr as *mut u8).add(size_of::<Il2CppArrayHeader>()) as *mut *mut c_void;
+        (api.il2cpp_gc_wbarrier_set_field)(arr, slot, managed.as_ptr() as *mut c_void);
+        Some(arr)
+    }
+}
+
+/// Pre-check via `Proto.Item::FindAttachmentTemplate([param], 0, 0)` (`0x7E37A0`) whether
+/// `item` actually supports being held in `"rhand"` or `"lhand"` so non-holdable items skip
+/// `SetOwner` entirely (preventing silent `defaultAttachmentTemplate` -> `Worn` fallback and
+/// spurious MP `ItemOwnerSync` attach+detach traffic).
+fn has_hand_attachment_template(item: Item<'_>, param: &str) -> bool {
+    if !item.is_alive() {
+        return false;
+    }
+    unsafe {
+        let Some(param_arr) = build_single_param_array(param) else {
+            return false;
+        };
+        let mut level: i32 = 0;
+        let mut criterion: i32 = 0;
+        let mut args = fots_modloader_sdk::il2cpp_args![param_arr, &mut level, &mut criterion];
+        METHOD_ITEM_FIND_ATTACHMENT_TEMPLATE
+            .invoke_instance(item.as_raw(), &mut args)
+            .ok()
+            .is_some_and(|tmpl| !tmpl.is_null())
+    }
+}
+
+/// Post-check via `Proto.Item::IsHeld(local_char)` (`0x7E8DB0`) verifying `item` is strictly in
+/// one of `HeldLeftHand` / `HeldRightHand` / `HeldBothHands` on `local_char` (never `Worn`).
+fn is_item_held_by(item: Item<'_>, local_char: Character<'_>) -> bool {
+    if !item.is_alive() || !local_char.is_alive() {
+        return false;
+    }
+    unsafe {
+        let mut args = fots_modloader_sdk::il2cpp_args![local_char.as_raw()];
+        METHOD_ITEM_IS_HELD
+            .invoke_instance(item.as_raw(), &mut args)
+            .ok()
+            .and_then(|boxed| unbox_value::<u8>(boxed))
+            .is_some_and(|v| v != 0)
+    }
+}
+
+/// Attempt to place `spawned` ONLY into a free hand (`"rhand"` -> `"lhand"`) on `local_char`.
 ///
-/// Calling `Item::set_owner` unsuppressed automatically triggers `multiplayer.dll`'s
-/// `ItemOwnerSync` hook so remote peers see the spawned item directly in inventory/hand.
-fn try_place_in_player_inventory(
-    spawned: Item<'_>,
-    local_char: Character<'_>,
+/// Never places items into worn clothing pockets, bags, or `local_char`'s hidden `"store"`
+/// container. Pre-checks `FindAttachmentTemplate(["rhand" | "lhand"], 0, 0)` (`0x7E37A0`) and
+/// post-verifies `IsHeld(local_char)` (`0x7E8DB0`), `Item.currentLocation (+0x418) ∈ {3, 4, 5}`,
+/// and hand-operator occupancy so items can NEVER silently become `Worn` / equipped. If hands are
+/// busy or the item cannot be held in hand, returns `None` so the caller drops it cleanly in
+/// front of the player.
+fn try_place_in_free_hand<'mt>(
+    spawned: Item<'mt>,
+    local_char: Character<'mt>,
 ) -> Option<SpawnPlacementOutcome> {
     if !spawned.is_alive() || !local_char.is_alive() {
         return None;
     }
     let char_item = local_char.as_item();
 
-    // 1. Free worn pocket / bag / belt container (`["store"]`).
-    for container in local_char.contents(true) {
-        if container == char_item || container == spawned {
-            continue;
+    let try_hand = |param: &str, expected_right: bool| -> bool {
+        let hand_before = if expected_right {
+            local_char.items_on_right_hand()
+        } else {
+            local_char.items_on_left_hand()
+        };
+        if !hand_before.is_empty() || !has_hand_attachment_template(spawned, param) {
+            return false;
         }
-        if container.is_container()
-            && spawned.fits_inside(container)
-            && spawned.set_owner(container, "store")
-        {
-            return Some(SpawnPlacementOutcome::PocketOrBag);
+        if !spawned.set_owner(char_item, param) {
+            return false;
         }
-    }
+        let held_after = if expected_right {
+            local_char.items_on_right_hand()
+        } else {
+            local_char.items_on_left_hand()
+        };
+        let Some(effective) = held_after
+            .iter()
+            .copied()
+            .find(|&item| item == spawned)
+            .or_else(|| held_after.first().copied())
+        else {
+            return false;
+        };
+        if !is_item_held_by(effective, local_char) {
+            return false;
+        }
+        let location = unsafe {
+            read_field::<i32>(
+                effective.as_raw(),
+                offsets::proto::item::instance::CURRENT_LOCATION,
+            )
+        };
+        verify_hand_placement(expected_right, true, location)
+    };
 
-    // 2. Player's built-in `"store"` inventory when `fits_inside(local_char)` succeeds.
-    if spawned.fits_inside(char_item) && spawned.set_owner(char_item, "store") {
-        return Some(SpawnPlacementOutcome::Inventory);
-    }
-
-    // 3. Free Right Hand (`["rhand"]`) -> Free Left Hand (`["lhand"]`).
-    if local_char.items_on_right_hand().is_empty() && spawned.set_owner(char_item, "rhand") {
+    if try_hand("rhand", true) {
         return Some(SpawnPlacementOutcome::RightHand);
     }
-    if local_char.items_on_left_hand().is_empty() && spawned.set_owner(char_item, "lhand") {
+    if try_hand("lhand", false) {
         return Some(SpawnPlacementOutcome::LeftHand);
-    }
-
-    // 4. Direct built-in `"store"` fallback (items like keys stored directly on Character).
-    if spawned.set_owner(char_item, "store") {
-        return Some(SpawnPlacementOutcome::Inventory);
     }
 
     None
@@ -687,7 +815,7 @@ pub fn spawn_item_in_front_of_player(
     let local_char_opt = gm.local_character();
     if should_attempt_inventory_placement(category)
         && let Some(local_char) = local_char_opt
-        && let Some(outcome) = try_place_in_player_inventory(spawned, local_char)
+        && let Some(outcome) = try_place_in_free_hand(spawned, local_char)
     {
         return Ok(format_spawn_status(id, outcome));
     }

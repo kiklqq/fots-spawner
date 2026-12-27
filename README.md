@@ -14,7 +14,7 @@ In-game item spawner for **Flight of the Swallow** — search, browse, and spawn
 
 - **334+ items included:** Finds items from across the entire game (including gear that isn't normally spawned on the ship) and caches the catalog locally for fast browsing.
 - **Visual card browser:** 4-column grid inside the `F9` menu with live item icon previews, search bar, category filters (`All`, `Restraints`, `Keys`, `Clothing`, `Containers`, `Tools`, `Weapons`, `Misc`), and a `Show Hidden` toggle.
-- **Smart spawning:** Puts spawned items straight into your pockets, bag, or free hand when space is available — or drops them cleanly in front of you with normal physics when full (or for large containers).
+- **Smart spawning:** Places spawned items straight into a free hand when holdable — or drops them cleanly in front of you with normal physics when both hands are full (or for large containers).
 - **Works with Save/Load & Multiplayer:** Spawned items save and load properly in both single-player and co-op sessions (including rare items that normally wouldn't reload from saves).
 
 ## Building from Source
