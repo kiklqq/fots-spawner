@@ -12,6 +12,6 @@ name = "spawner"
 crate-type = ["cdylib"]
 
 [dependencies]
-fots-modloader-sdk = { git = "https://github.com/kiklqq/fots-modloader", rev = "0a8d619dd242b1465a9d93849d29c39f8ff1a482" }
+fots-modloader-sdk = { git = "https://github.com/kiklqq/fots-modloader", rev = "8ec1267f802fe42d07341a962fecb7315ab4e028" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
