@@ -10,6 +10,10 @@ In-game item spawner for **Flight of the Swallow** — search, browse, and spawn
 2. Download `spawner.dll` from the **[Latest Release](https://github.com/kiklqq/fots-spawner/releases/latest)** and place it in `<GameFolder>/Mods/spawner.dll`.
 3. Launch **`FotS_Modded.exe`**, load into a level, and press **`F9`** to open the **Spawner** tab.
 
+## Screenshots
+
+![Spawner F9 item card browser](docs/images/spawner-grid.jpg)
+
 ## Features
 
 - **334+ items included:** Finds items from across the entire game (including gear that isn't normally spawned on the ship) and caches the catalog locally for fast browsing.
