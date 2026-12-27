@@ -12,7 +12,7 @@ In-game item spawner for **Flight of the Swallow** — search, browse, and spawn
 
 ## Screenshots
 
-![Spawner F9 item card browser](docs/images/spawner-grid.jpg)
+![Spawner F9 item card browser](docs/images/spawner-grid.png)
 
 ## Features
 
